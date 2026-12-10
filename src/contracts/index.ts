@@ -1154,6 +1154,10 @@ export interface PlaytestTelemetry {
   gamepadFamily?: GamepadFamily;
   gamepadProfile?: string | null;
   touchOverlayVisible?: boolean;
+  seed?: number;
+  godMode?: boolean;
+  infiniteAmmo?: boolean;
+  playtestDrawerOpen?: boolean;
 }
 
 export interface RenderMotionSample {
@@ -1187,6 +1191,10 @@ export interface DebugBridge {
   grantRads(amount: number): void;
   pickMutation(index: number): void;
   setGodMode(enabled: boolean): void;
+  setInfiniteAmmo?(enabled: boolean): void;
+  healFull?(): void;
+  forceLevelUp?(): void;
+  setPlaytestDrawerOpen?(open: boolean): void;
   clearEnemies(): void;
   stepTicks(count: number, input?: Partial<InputFrame>): void;
   setScreen(screen: GameScreen): void;

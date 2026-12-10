@@ -51,6 +51,7 @@ import {
   applyMutationSelection,
   givePlayerWeapon,
   grantMutationById,
+  openPendingLevelUp,
 } from '@/sim/progression';
 import {
   HudRenderer,
@@ -386,6 +387,9 @@ export class GameApp {
   private hud!: HudRenderer;
   private menus!: MenuSystem;
   private devOverlay: DevPlaytestOverlay | null = null;
+  private playtestDrawerOpen = false;
+  private playtestGodMode = false;
+  private playtestInfiniteAmmo = false;
 
   private simState: SimState | null = null;
   private screen: GameScreen = 'title';
@@ -535,13 +539,10 @@ export class GameApp {
       window.addEventListener('gamepadconnected', this.boundUnlock);
       const bridge = this.createDebugBridge();
       window.__NT_DEBUG__ = bridge;
-      const isDevOrDebug =
-        Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV) ||
-        window.location.search.includes('debug=1');
-      if (isDevOrDebug) {
-        this.devOverlay = new DevPlaytestOverlay(bridge);
-        this.devOverlay.mount();
-      }
+      this.devOverlay = new DevPlaytestOverlay(bridge, {
+        onVisibilityChange: (open) => this.handlePlaytestDrawerVisibility(open),
+      });
+      this.devOverlay.mount();
     }
 
     this.syncMusicRouting();
@@ -573,6 +574,32 @@ export class GameApp {
       window.removeEventListener('error', this.boundWindowError);
       window.removeEventListener('unhandledrejection', this.boundRejection);
     }
+  }
+
+  private handlePlaytestDrawerVisibility(open: boolean): void {
+    const next = Boolean(open);
+    if (this.playtestDrawerOpen === next) return;
+    this.playtestDrawerOpen = next;
+    this.input?.resetHeldState();
+    this.input?.clearAllLatches();
+    this.presentationDt = 0;
+    this.audio?.setPaused(next || this.screen === 'paused');
+    if (next) {
+      this.hasRenderedFirstFrame = false;
+    } else {
+      this.lastFrameMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.canvas?.focus?.({ preventScroll: true });
+    }
+  }
+
+  private refillAllAmmo(): void {
+    if (!this.simState) return;
+    const p = this.simState.player;
+    p.ammo.bullet = p.ammoMax.bullet;
+    p.ammo.shell = p.ammoMax.shell;
+    p.ammo.bolt = p.ammoMax.bolt;
+    p.ammo.explosive = p.ammoMax.explosive;
+    p.ammo.energy = p.ammoMax.energy;
   }
 
   private handleVisibilityChange(): void {
@@ -774,14 +801,34 @@ export class GameApp {
     this.presentationDt += dt;
     let screenTransitioned = false;
 
-    this.input.setGameplayActive(this.screen === 'playing');
-    // Hide OS pointer during active combat for both KBM & Gamepad (game renders crisp sprCrosshair)
+    this.input.setGameplayActive(this.screen === 'playing' && !this.playtestDrawerOpen);
+    // Hide OS pointer during active combat for both KBM & Gamepad (keep visible when F9 Playtest Drawer is open)
     this.canvas.classList.toggle(
       'hide-cursor',
-      this.screen === 'playing' && this.input.getInputMode() !== 'touch',
+      this.screen === 'playing' && !this.playtestDrawerOpen && this.input.getInputMode() !== 'touch',
     );
 
     if (this.screen === 'playing' && this.simState) {
+      if (this.playtestDrawerOpen) {
+        this.input.clearAllLatches();
+        if (!this.consumeRenderSlot(dt, targetFps, false)) {
+          return;
+        }
+        this.presentationDt = 0;
+        const interpAlpha =
+          targetFps === 30 ? 1 : Math.max(0, Math.min(1, this.simAccumulator / SIM_DT));
+        this.renderPlayingFrame(
+          this.simState,
+          save.render,
+          interpAlpha,
+          this.input.getPointerLogical(),
+          width,
+          height,
+        );
+        this.recordRenderedFrame(nowMs);
+        return;
+      }
+
       this.simAccumulator += dt;
 
       // Capture high-Hz (60/120 FPS) gamepad button taps even on frames without a 30 Hz sim step
@@ -939,10 +986,15 @@ export class GameApp {
       this.menus.render(this.ctx, menuCtx);
     }
 
-    const menuInput = this.input.consumeMenuInput();
-    const actions = this.menus.update(menuInput, menuCtx);
-    for (let i = 0; i < actions.length; i++) {
-      this.handleMenuAction(actions[i]!);
+    let actions: MenuAction[] = [];
+    if (this.playtestDrawerOpen) {
+      this.input.clearMenuLatches();
+    } else {
+      const menuInput = this.input.consumeMenuInput();
+      actions = this.menus.update(menuInput, menuCtx);
+      for (let i = 0; i < actions.length; i++) {
+        this.handleMenuAction(actions[i]!);
+      }
     }
 
     const latestSave = this.saveManager.getData();
@@ -1251,6 +1303,7 @@ export class GameApp {
   }
 
   private handleCampfireKeyDown(e: KeyboardEvent): void {
+    if (this.playtestDrawerOpen) return;
     if (this.screen !== 'campfire' || this.rebindingField || e.repeat) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.code === 'KeyB') {
@@ -1341,6 +1394,9 @@ export class GameApp {
     if (!this.simState) return;
     this.renderer.captureTickSnapshot(this.simState);
     stepSimulation(this.simState, inputFrame);
+    if (this.playtestInfiniteAmmo) {
+      this.refillAllAmmo();
+    }
     // Sync phase -> screen first so flushSimEvents / syncMusicRouting never double-route stale playing music
     this.syncScreenWithSimPhase();
     this.flushSimEvents();
@@ -1655,6 +1711,12 @@ export class GameApp {
       goldenWeapon,
     });
     this.simState.hardMode = hardMode;
+    if (this.playtestGodMode) {
+      this.simState.player.godMode = true;
+    }
+    if (this.playtestInfiniteAmmo) {
+      this.refillAllAmmo();
+    }
     if (hardMode && !this.simState.difficulty) {
       this.simState.difficulty = 7;
     }
@@ -2049,6 +2111,7 @@ export class GameApp {
    * opening the local OS folder picker for client-side Steam asset loading.
    */
   private handleCanvasSyncClick(e: MouseEvent): void {
+    if (this.playtestDrawerOpen) return;
     if (this.screen !== 'title' && this.screen !== 'options') return;
     if (this.assetLoading) return;
     const rect = this.canvas.getBoundingClientRect();
@@ -2233,6 +2296,10 @@ export class GameApp {
           gamepadFamily: gpInfo.family,
           gamepadProfile: gpInfo.profile,
           touchOverlayVisible: this.input.isTouchOverlayVisible(),
+          seed: st?.seed ?? this.lastRunSeed,
+          godMode: st ? st.player.godMode : this.playtestGodMode,
+          infiniteAmmo: this.playtestInfiniteAmmo,
+          playtestDrawerOpen: this.playtestDrawerOpen,
         };
       },
 
@@ -2275,6 +2342,12 @@ export class GameApp {
         }
         if (!this.simState) return;
         warpToArea(this.simState, areaCode, loop ?? this.simState.loop);
+        if (this.playtestGodMode) {
+          this.simState.player.godMode = true;
+        }
+        if (this.playtestInfiniteAmmo) {
+          this.refillAllAmmo();
+        }
         this.lastBossMusicState = '';
         this.lastPlayerHp = this.simState.player.hp;
         this.resetInterpolationSnapshot();
@@ -2298,7 +2371,11 @@ export class GameApp {
       giveWeapon: (weaponId: string, slot?: 0 | 1): void => {
         if (!this.simState) return;
         givePlayerWeapon(this.simState, weaponId, slot);
+        if (this.playtestInfiniteAmmo) {
+          this.refillAllAmmo();
+        }
         this.preloadAreaSteamAudio(this.simState);
+        this.hasRenderedFirstFrame = false;
       },
 
       grantMutation: (mutationId: MutationId): void => {
@@ -2339,26 +2416,104 @@ export class GameApp {
       },
 
       setGodMode: (enabled: boolean): void => {
+        this.playtestGodMode = Boolean(enabled);
         if (!this.simState) return;
-        this.simState.player.godMode = enabled;
+        this.simState.player.godMode = this.playtestGodMode;
+      },
+
+      setInfiniteAmmo: (enabled: boolean): void => {
+        this.playtestInfiniteAmmo = Boolean(enabled);
+        if (this.playtestInfiniteAmmo) {
+          this.refillAllAmmo();
+        }
+      },
+
+      healFull: (): void => {
+        if (!this.simState) return;
+        const p = this.simState.player;
+        p.hp = p.maxHp;
+        p.headlessTicks = 0;
+        if (!p.alive) {
+          p.alive = true;
+          this.simState.phase = 'playing';
+          this.screen = 'playing';
+        }
+        this.lastPlayerHp = p.hp;
+        this.hasRenderedFirstFrame = false;
+      },
+
+      forceLevelUp: (): void => {
+        if (!this.simState) return;
+        const st = this.simState;
+        const rng = SeededRng.fromState(st.rngState);
+        if (st.player.level < 10) {
+          const needed = Math.max(1, st.player.radsToNextLevel - st.player.rads);
+          addRads(st, needed, rng);
+        }
+        if (st.pendingLevelUps <= 0) {
+          st.pendingLevelUps = 1;
+        }
+        openPendingLevelUp(st, rng);
+        st.rngState = rng.getState();
+        this.syncScreenWithSimPhase();
+        this.flushSimEvents();
+        this.hasRenderedFirstFrame = false;
+      },
+
+      setPlaytestDrawerOpen: (open: boolean): void => {
+        if (this.devOverlay) {
+          this.devOverlay.setVisible(Boolean(open));
+        } else {
+          this.handlePlaytestDrawerVisibility(Boolean(open));
+        }
       },
 
       clearEnemies: (): void => {
         if (!this.simState) return;
-        // Run up to 3 passes so split-on-death enemies (maggot_nest / big_rat) also flush cleanly
-        for (let pass = 0; pass < 3; pass++) {
-          const hostiles = this.simState.enemies.filter((e) => !e.friendly && e.hp > 0);
-          if (hostiles.length === 0) break;
-          const rng = SeededRng.fromState(this.simState.rngState);
-          for (let i = 0; i < hostiles.length; i++) {
-            const e = hostiles[i]!;
-            e.invulnerable = false;
-            applyDamageToEnemy(this.simState, e, e.hp + 9999, 0, 0, rng);
-          }
-          this.simState.rngState = rng.getState();
-          this.simState.hitstopTicks = 0;
-          this.runSingleSimTick({ ...DEFAULT_IDLE_INPUT });
+        const st = this.simState;
+        const startMap = st.map;
+        const prevGodMode = st.player.godMode;
+        const hadEnemies =
+          st.levelStartEnemyCount > 0 ||
+          st.levelKills > 0 ||
+          Boolean(st.boss) ||
+          st.enemies.some((e) => !e.friendly && e.hp > 0);
+        if (!hadEnemies || st.portal.active || st.phase !== 'playing') {
+          this.hasRenderedFirstFrame = false;
+          return;
         }
+        // Temporarily shield player while fast-forwarding death splits & 30-tick portal delay
+        st.player.godMode = true;
+        try {
+          for (let step = 0; step < 60 && !st.portal.active && st.phase === 'playing' && st.map === startMap; step++) {
+            const hostiles = st.enemies.filter((e) => !e.friendly && e.hp > 0);
+            if (hostiles.length > 0) {
+              const rng = SeededRng.fromState(st.rngState);
+              for (let i = 0; i < hostiles.length; i++) {
+                const e = hostiles[i]!;
+                e.invulnerable = false;
+                applyDamageToEnemy(st, e, e.hp + 9999, 0, 0, rng);
+              }
+              st.rngState = rng.getState();
+            }
+            st.hitstopTicks = 0;
+            this.runSingleSimTick({
+              ...DEFAULT_IDLE_INPUT,
+              aimWorldX: st.player.x + 24,
+              aimWorldY: st.player.y,
+            });
+          }
+          // Clear leftover enemy death projectiles so unpausing feels clean
+          for (let i = st.projectiles.length - 1; i >= 0; i--) {
+            if (st.projectiles[i]!.team === 'enemy') {
+              st.projectiles.splice(i, 1);
+            }
+          }
+        } finally {
+          st.player.godMode = this.playtestGodMode || prevGodMode;
+        }
+        this.resetInterpolationSnapshot();
+        this.hasRenderedFirstFrame = false;
       },
 
       stepTicks: (count: number, partialInput?: Partial<InputFrame>): void => {
