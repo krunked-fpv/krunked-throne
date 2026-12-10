@@ -293,6 +293,26 @@ function tileHash(tx: number, ty: number, salt: number = 0): number {
   return (h ^ (h >>> 16)) >>> 0;
 }
 
+function shadeHexColor(hex: string, factor: number, lift: number = 0): string | null {
+  if (hex.length !== 7 || hex.charCodeAt(0) !== 35) return null;
+  const parsed = Number.parseInt(hex.slice(1), 16);
+  if (!Number.isFinite(parsed)) return null;
+  const r = Math.max(0, Math.min(255, Math.round(((parsed >>> 16) & 0xff) * factor + lift)));
+  const g = Math.max(0, Math.min(255, Math.round(((parsed >>> 8) & 0xff) * factor + lift)));
+  const b = Math.max(0, Math.min(255, Math.round((parsed & 0xff) * factor + lift)));
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
+
+function resolveIchorShades(baseColor: string): { rim: string; highlight: string } {
+  const lower = baseColor.toLowerCase();
+  if (lower === '#9e1924' || lower === '#9e1925') {
+    return { rim: '#38070d', highlight: '#d92b3d' };
+  }
+  const rim = shadeHexColor(lower, 0.36) ?? '#38070d';
+  const highlight = shadeHexColor(lower, 0.64, 92) ?? '#d92b3d';
+  return { rim, highlight };
+}
+
 function isIntactSlab2x2(map: WorldMap, slabTx: number, slabTy: number): boolean {
   if (slabTx < 0 || slabTy < 0 || slabTx + 1 >= map.width || slabTy + 1 >= map.height) {
     return false;
@@ -651,6 +671,25 @@ export class FloorBuffer {
           this.drawFallbackIceTile(ctx, px, py, ts);
           drewIceLake = true;
         }
+        if (drewIceLake && !this.isSteam) {
+          // Crisp world-aligned 1x icy diagonal specular sheen ticks across frozen lake patches
+          const ih = tileHash(tx, ty, 59);
+          if ((ih & 1) === 0) {
+            const gx = px + 2 + ((ih >>> 2) % Math.max(1, ts - 6));
+            const gy = py + 2 + ((ih >>> 6) % Math.max(1, ts - 6));
+            ctx.save();
+            ctx.fillStyle = '#dcf6ff';
+            ctx.globalAlpha = 0.28;
+            ctx.fillRect(gx, gy + 2, 1, 1);
+            ctx.fillRect(gx + 1, gy + 1, 1, 1);
+            ctx.fillRect(gx + 2, gy, 1, 1);
+            if ((ih & 6) === 0) {
+              ctx.globalAlpha = 0.4;
+              ctx.fillRect(gx + 1, gy + 1, 1, 1);
+            }
+            ctx.restore();
+          }
+        }
       }
     }
 
@@ -716,6 +755,27 @@ export class FloorBuffer {
       const sx = (variant * 5 + tx * 3) % (ts - 3);
       const sy = (variant * 7 + ty * 5) % (ts - 3);
       ctx.fillRect(px + sx + 1, py + sy + 1, 2, 1);
+    }
+
+    // Subtle damp toxic-green sheen ticks on intact Built-In Sewers floor tiles (zero tile seam breaks)
+    if (
+      !this.isSteam &&
+      tile === TileType.Floor &&
+      (map.biome === 'sewers' || map.biome === 'pizza_sewers')
+    ) {
+      const sh = tileHash(tx, ty, 73);
+      if (sh % 6 === 0) {
+        const sx = px + 2 + ((sh >>> 3) % Math.max(1, ts - 6));
+        const sy = py + 3 + ((sh >>> 7) % Math.max(1, ts - 5));
+        ctx.save();
+        ctx.fillStyle = '#5ee886';
+        ctx.globalAlpha = 0.19;
+        ctx.fillRect(sx, sy, 3 + (sh & 1), 1);
+        ctx.fillStyle = '#b4ffbf';
+        ctx.globalAlpha = 0.24;
+        ctx.fillRect(sx + 1, sy, 1, 1);
+        ctx.restore();
+      }
     }
 
     // Sparse authentic floor micro-details (sprDetail*) strictly on non-carpet, non-7-3 intact floor tiles
@@ -861,11 +921,12 @@ export class FloorBuffer {
         const right = def.width - left;
         const top = def.originY;
         const bottom = def.height - top;
+        const pad = decal.kind === 'scorch' && !this.isSteam ? 4 : 1;
         return {
-          minX: x - Math.ceil(left * sprScale) - 1,
-          minY: y - Math.ceil(top * sprScale) - 1,
-          maxX: x + Math.ceil(right * sprScale) + 1,
-          maxY: y + Math.ceil(bottom * sprScale) + 1,
+          minX: x - Math.ceil(left * sprScale) - pad,
+          minY: y - Math.ceil(top * sprScale) - pad,
+          maxX: x + Math.ceil(right * sprScale) + pad,
+          maxY: y + Math.ceil(bottom * sprScale) + pad,
         };
       }
     }
@@ -874,7 +935,7 @@ export class FloorBuffer {
       case 'corpse':
         return { minX: x - 7, minY: y - 4, maxX: x + 7, maxY: y + 4 };
       case 'scorch': {
-        const r = Math.max(4, Math.round(9 * scale)) + 2;
+        const r = Math.max(4, Math.round(9 * scale)) + 4;
         return { minX: x - r, minY: y - r, maxX: x + r, maxY: y + r };
       }
       case 'blood': {
@@ -887,7 +948,7 @@ export class FloorBuffer {
         return { minX: x - rx, minY: y - ry, maxX: x + rx, maxY: y + ry };
       }
       case 'rubble': {
-        const s = Math.max(2, Math.round(3 * scale)) + 2;
+        const s = Math.max(2, Math.round(3 * scale)) + 5;
         return { minX: x - s, minY: y - s, maxX: x + s, maxY: y + s };
       }
       case 'casing':
@@ -982,6 +1043,7 @@ export class FloorBuffer {
 
       case 'scorch': {
         const scorchSprite = decal.sprite ?? (scale >= 1.2 ? 'sprScorch' : 'sprScorchmark');
+        const scorchDef = this.sprites.getSprite(scorchSprite);
         const drew = this.sprites.draw(ctx, scorchSprite, x, y, {
           frame: decal.frame ?? 0,
           scaleX: 1,
@@ -989,15 +1051,55 @@ export class FloorBuffer {
           alpha: 0.85,
           pixelSnap: true,
         });
+        const seed = tileHash(x, y, Math.round(scale * 19) + 5);
         if (!drew) {
           const r = Math.max(4, Math.round(9 * scale));
+          const ry = Math.max(2, Math.round(r * 0.64));
           ctx.save();
-          ctx.globalAlpha = 0.55;
-          ctx.fillStyle = '#241d22';
-          fillPixelOval(ctx, x, y, r + 1, Math.max(3, Math.round(r * 0.72)));
-          ctx.globalAlpha = 0.82;
-          ctx.fillStyle = decal.color || '#141016';
-          fillPixelOval(ctx, x, y, r, Math.max(2, Math.round(r * 0.62)));
+          ctx.globalAlpha = 0.42;
+          ctx.fillStyle = '#2f272c';
+          fillPixelOval(ctx, x, y, r + 2, ry + 1);
+          ctx.globalAlpha = 0.8;
+          ctx.fillStyle = decal.color || '#161118';
+          fillPixelOval(ctx, x, y, r, ry);
+          ctx.globalAlpha = 0.72;
+          ctx.fillStyle = '#0a070c';
+          fillPixelOval(ctx, x, y, Math.max(2, Math.round(r * 0.54)), Math.max(1, Math.round(ry * 0.52)));
+          // Radial 1x blast soot spokes & fine ash flecks strictly inside estimateDecalBounds
+          const rays = 6 + (seed & 1) * 2;
+          ctx.fillStyle = '#1b141a';
+          for (let k = 0; k < rays; k++) {
+            const h = tileHash(x + k * 11, y - k * 7, seed);
+            const ang = (k / rays) * Math.PI * 2 + ((h & 15) / 15 - 0.5) * 0.35;
+            const d = r + 1 + (h % 3);
+            const sx = x + Math.round(Math.cos(ang) * d);
+            const sy = y + Math.round(Math.sin(ang) * d * 0.68);
+            ctx.globalAlpha = 0.56;
+            ctx.fillRect(sx, sy, (h & 3) === 0 ? 2 : 1, 1);
+          }
+          ctx.fillStyle = '#473c42';
+          ctx.globalAlpha = 0.48;
+          for (let k = 0; k < 3; k++) {
+            const h = tileHash(x - k * 13, y + k * 9, seed + 3);
+            const ox = (h % Math.max(3, r)) - Math.floor(r * 0.5);
+            const oy = ((h >>> 5) % Math.max(3, ry)) - Math.floor(ry * 0.5);
+            ctx.fillRect(x + ox, y + oy, 1, 1);
+          }
+          ctx.restore();
+        } else if (!this.isSteam && scorchDef) {
+          // Subtle charred grit ring anchoring built-in scorch sprites into the surrounding tiles
+          const rx = Math.max(3, Math.floor(Math.min(scorchDef.originX, scorchDef.width - scorchDef.originX)));
+          const ry = Math.max(2, Math.floor(Math.min(scorchDef.originY, scorchDef.height - scorchDef.originY)));
+          ctx.save();
+          for (let k = 0; k < 6; k++) {
+            const h = tileHash(x + k * 9, y + k * 13, seed);
+            const ang = (k / 6) * Math.PI * 2 + ((h & 7) / 7 - 0.5) * 0.45;
+            const sx = x + Math.round(Math.cos(ang) * (rx + (h & 1) + 1));
+            const sy = y + Math.round(Math.sin(ang) * (ry + (h & 1)));
+            ctx.fillStyle = (h & 2) === 0 ? '#161118' : '#33292e';
+            ctx.globalAlpha = 0.52;
+            ctx.fillRect(sx, sy, (h & 4) === 0 ? 2 : 1, 1);
+          }
           ctx.restore();
         }
         break;
@@ -1006,50 +1108,56 @@ export class FloorBuffer {
       case 'blood': {
         ctx.save();
         const baseColor = decal.color || '#9e1924';
+        const shades = resolveIchorShades(baseColor);
         const r = Math.max(2, Math.round(3.2 * scale));
         const ry = Math.max(1, Math.round(r * 0.68));
         const ang = decal.angle || 0;
         const cosA = Math.cos(ang);
         const sinA = Math.sin(ang);
         const seed = tileHash(x, y, Math.round(ang * 31));
+        const elongated = (seed & 3) === 0;
 
-        // Crisp 1x integer-pixel dried rim + multi-lobe blood pool (zero 0.5px subpixels!)
-        ctx.fillStyle = '#38070d';
-        ctx.globalAlpha = 0.72;
+        // Crisp 1x integer-pixel dried rim + varied multi-lobe blood/ichor pool (zero subpixels!)
+        const lobeX = x + Math.round(cosA * r * (elongated ? 1.15 : 0.75));
+        const lobeY = y + Math.round(sinA * ry * (elongated ? 1.1 : 0.8));
+        const lobeR = Math.max(1, Math.round(r * 0.7));
+        const lobeRy = Math.max(1, Math.round(ry * 0.7));
+        const sideX = x + ((seed & 3) - 1) * (elongated ? 1 : 2);
+        const sideY = y + (((seed >>> 3) & 3) - 1);
+        const sideR = Math.max(1, Math.round(r * 0.6));
+        const sideRy = Math.max(1, Math.round(ry * 0.6));
+
+        ctx.fillStyle = shades.rim;
+        ctx.globalAlpha = 0.74;
         fillPixelOval(ctx, x, y + 1, r + 1, ry + 1);
+        fillPixelOval(ctx, lobeX, lobeY + 1, lobeR + 1, lobeRy);
 
         ctx.fillStyle = baseColor;
         ctx.globalAlpha = 0.92;
         fillPixelOval(ctx, x, y, r, ry);
-        fillPixelOval(
-          ctx,
-          x + Math.round(cosA * r * 0.75),
-          y + Math.round(sinA * ry * 0.8),
-          Math.max(1, Math.round(r * 0.7)),
-          Math.max(1, Math.round(ry * 0.7)),
-        );
-        fillPixelOval(
-          ctx,
-          x + ((seed & 3) - 1),
-          y + (((seed >>> 3) & 3) - 1),
-          Math.max(1, Math.round(r * 0.6)),
-          Math.max(1, Math.round(ry * 0.6)),
-        );
+        fillPixelOval(ctx, lobeX, lobeY, lobeR, lobeRy);
+        fillPixelOval(ctx, sideX, sideY, sideR, sideRy);
 
-        // Crisp 1x integer directional splatter droplets
-        for (let k = 1; k <= 5; k++) {
+        // Crisp 1x integer directional splatter droplets (kept strictly within estimateDecalBounds)
+        const dropCount = 5 + (seed & 1) * 2;
+        for (let k = 1; k <= dropCount; k++) {
           const h = tileHash(x + k * 7, y - k * 5, seed);
-          const spread = ((h % 100) / 100 - 0.5) * 1.1;
-          const dist = r + k * 2;
+          const spreadArc = elongated ? 0.75 : 1.35;
+          const spread = ((h % 100) / 100 - 0.5) * spreadArc;
+          const dist = Math.min(r + 10, r + Math.round(k * (elongated ? 1.65 : 1.45)));
           const dx = Math.round(Math.cos(ang + spread) * dist);
           const dy = Math.round(Math.sin(ang + spread) * dist);
           const sz = k <= 2 ? 2 : 1;
-          ctx.fillRect(x + dx, y + dy, sz, sz);
+          ctx.fillStyle = k === dropCount && (h & 1) === 0 ? shades.rim : baseColor;
+          ctx.fillRect(x + dx, y + dy, sz, k === 1 && elongated ? 1 : sz);
         }
-        // Crisp 1px wet crimson highlight speck
-        ctx.fillStyle = '#d92b3d';
-        ctx.globalAlpha = 0.65;
+        // Crisp 1px wet specular highlight speck harmonized to blood/ichor hue
+        ctx.fillStyle = shades.highlight;
+        ctx.globalAlpha = 0.66;
         ctx.fillRect(x - 1, y - 1, Math.max(1, Math.floor(r * 0.5)), 1);
+        if (r >= 3) {
+          ctx.fillRect(lobeX, lobeY - Math.max(0, lobeRy - 1), 1, 1);
+        }
         ctx.restore();
         break;
       }
@@ -1074,13 +1182,38 @@ export class FloorBuffer {
 
       case 'rubble': {
         ctx.save();
-        ctx.fillStyle = decal.color || '#5e5046';
+        const stone = decal.color || '#5e5046';
+        const shadow = shadeHexColor(stone, 0.42) ?? '#241d19';
+        const lit = shadeHexColor(stone, 1.0, 38) ?? '#8a7a6e';
         const s = Math.max(2, Math.round(3 * scale));
+        const seed = tileHash(x, y, Math.round(scale * 13) + 17);
+
+        // Primary beveled masonry chunk + drop shadow footing
+        ctx.fillStyle = stone;
         ctx.fillRect(x - s, y - 1, s, s);
-        ctx.fillStyle = '#29211d';
+        ctx.fillStyle = lit;
+        ctx.fillRect(x - s, y - 1, Math.max(1, s - 1), 1);
+        ctx.fillStyle = shadow;
         ctx.fillRect(x - s, y + s - 1, s, 1);
-        ctx.fillStyle = decal.color || '#78695e';
-        ctx.fillRect(x + 1, y - s + 1, Math.max(1, s - 1), Math.max(1, s - 1));
+
+        // Secondary angular stone fragment
+        const sub = Math.max(1, s - 1);
+        ctx.fillStyle = lit;
+        ctx.fillRect(x + 1, y - s + 1, sub, 1);
+        ctx.fillStyle = stone;
+        ctx.fillRect(x + 1, y - s + 2, sub, Math.max(1, sub - 1));
+        ctx.fillStyle = shadow;
+        ctx.fillRect(x + 1, y - s + sub + 1, sub, 1);
+
+        // Deterministic scattered 1x wall-chip debris flecks strictly inside estimateDecalBounds
+        const maxOff = s + 3;
+        for (let k = 0; k < 3; k++) {
+          const h = tileHash(x + k * 13, y - k * 11, seed);
+          const ox = (h % (maxOff * 2 - 1)) - (maxOff - 1);
+          const oy = ((h >>> 5) % (maxOff * 2 - 1)) - (maxOff - 1);
+          ctx.fillStyle = k === 0 ? lit : k === 1 ? stone : shadow;
+          ctx.fillRect(x + ox, y + oy, k === 1 && (h & 1) === 0 ? 2 : 1, 1);
+        }
         ctx.restore();
         break;
       }

@@ -95,8 +95,20 @@ interface TransientFlashLight {
   y: number;
   radius: number;
   glowColor: string;
+  coreColor?: string;
   life: number;
   maxLife: number;
+}
+
+interface ScorchEmber {
+  x: number;
+  y: number;
+  radius: number;
+  outerColor: string;
+  hotColor: string;
+  life: number;
+  maxLife: number;
+  seed: number;
 }
 
 interface EnemyFxState {
@@ -673,6 +685,38 @@ function drawPixelLine(
   }
 }
 
+function normalizeOpaqueGlowColor(color: string): string {
+  const trimmed = color.trim();
+  if (trimmed.startsWith('rgba(') && trimmed.endsWith(')')) {
+    const parts = trimmed.slice(5, -1).split(',');
+    if (parts.length >= 3) {
+      return `rgb(${parts[0]!.trim()}, ${parts[1]!.trim()}, ${parts[2]!.trim()})`;
+    }
+  }
+  return trimmed;
+}
+
+function resolveScorchEmberColors(color?: string): { outer: string; hot: string } {
+  const lower = (color ?? '').toLowerCase();
+  if (lower === '#55ff66') return { outer: '#28c952', hot: '#c8ffba' };
+  if (lower === '#4ca6ff') return { outer: '#2c84f0', hot: '#b8f0ff' };
+  if (lower === '#cc2222') return { outer: '#b82030', hot: '#ff9aa4' };
+  return { outer: '#e85a14', hot: '#ffe078' };
+}
+
+const BUILTIN_WALL_SHADOWS: Readonly<Partial<Record<BiomeId, { near: string; far: string }>>> = {
+  desert: { near: 'rgba(30, 15, 6, 0.45)', far: 'rgba(30, 15, 6, 0.22)' },
+  campfire: { near: 'rgba(20, 10, 6, 0.46)', far: 'rgba(20, 10, 6, 0.24)' },
+  sewers: { near: 'rgba(6, 20, 14, 0.45)', far: 'rgba(6, 20, 14, 0.22)' },
+  pizza_sewers: { near: 'rgba(8, 22, 14, 0.44)', far: 'rgba(8, 22, 14, 0.22)' },
+  scrapyard: { near: 'rgba(12, 16, 22, 0.44)', far: 'rgba(12, 16, 22, 0.22)' },
+  caves: { near: 'rgba(18, 8, 30, 0.45)', far: 'rgba(18, 8, 30, 0.22)' },
+  cursed_caves: { near: 'rgba(24, 8, 32, 0.46)', far: 'rgba(24, 8, 32, 0.23)' },
+  frozen_city: { near: 'rgba(18, 36, 68, 0.42)', far: 'rgba(18, 36, 68, 0.21)' },
+  labs: { near: 'rgba(4, 16, 22, 0.46)', far: 'rgba(4, 16, 22, 0.23)' },
+  palace: { near: 'rgba(18, 6, 14, 0.46)', far: 'rgba(18, 6, 14, 0.23)' },
+};
+
 /**
  * Main Krunked Throne Canvas 2D pixel renderer.
  * Supports 320x240 (4:3) and 426x240 (16:9 widescreen), pixel-crisp rendering,
@@ -697,6 +741,7 @@ export class GameRenderer {
   private transientParticles: TransientParticle[] = [];
   private smokePuffs: SmokePuff[] = [];
   private flashLights: TransientFlashLight[] = [];
+  private scorchEmbers: ScorchEmber[] = [];
   private extraLightScratch: DynamicLight[] = [];
   private enemyFx = new Map<number, EnemyFxState>();
   private muzzleFlashes: MuzzleFlash[] = [];
@@ -996,6 +1041,7 @@ export class GameRenderer {
     this.transientParticles = [];
     this.smokePuffs = [];
     this.flashLights = [];
+    this.scorchEmbers = [];
     this.enemyFx.clear();
     this.muzzleFlashes = [];
     this.shockwaves = [];
@@ -1159,11 +1205,51 @@ export class GameRenderer {
     }
   }
 
-  private spawnFlashLight(x: number, y: number, radius: number, glowColor: string, life: number): void {
+  private spawnFlashLight(
+    x: number,
+    y: number,
+    radius: number,
+    glowColor: string,
+    life: number,
+    coreColor?: string,
+  ): void {
     if (this.flashLights.length > 24) {
       this.flashLights.shift();
     }
-    this.flashLights.push({ x, y, radius, glowColor, life, maxLife: life });
+    this.flashLights.push({
+      x,
+      y,
+      radius,
+      glowColor: normalizeOpaqueGlowColor(glowColor),
+      coreColor,
+      life,
+      maxLife: life,
+    });
+  }
+
+  private spawnScorchEmber(x: number, y: number, radius: number, color?: string): void {
+    for (let i = 0; i < this.scorchEmbers.length; i++) {
+      const existing = this.scorchEmbers[i]!;
+      if (Math.hypot(existing.x - x, existing.y - y) < 6) {
+        existing.radius = Math.max(existing.radius, radius);
+        existing.life = existing.maxLife;
+        return;
+      }
+    }
+    if (this.scorchEmbers.length >= 28) {
+      this.scorchEmbers.shift();
+    }
+    const palette = resolveScorchEmberColors(color);
+    this.scorchEmbers.push({
+      x,
+      y,
+      radius: Math.max(5, Math.min(18, Math.round(radius))),
+      outerColor: palette.outer,
+      hotColor: palette.hot,
+      life: 40,
+      maxLife: 40,
+      seed: Math.floor(this.nextFxHash() * 1024),
+    });
   }
 
   private spawnImpactStar(x: number, y: number, radius: number, color: string): void {
@@ -1197,6 +1283,9 @@ export class GameRenderer {
           // Necromancer revives never leave permanent ghost corpses baked onto the floor!
           if (ev.decal.kind !== 'corpse') {
             this.floorBuffer.bakeDecal(ev.decal);
+            if (ev.decal.kind === 'scorch' && (ev.decal.scale <= 0 || ev.decal.scale >= 0.85)) {
+              this.spawnScorchEmber(ev.decal.x, ev.decal.y, Math.max(6, Math.round(8.5 * (ev.decal.scale || 1))), ev.decal.color);
+            }
           }
           break;
 
@@ -1231,6 +1320,9 @@ export class GameRenderer {
               6,
             );
             this.spawnImpactStar(ev.x, ev.y + 2, ev.crit ? 9 : 6, ev.crit ? '#ffe866' : '#ffffff');
+            if (ev.crit) {
+              this.spawnFlashLight(ev.x, ev.y + 2, 22, '#ffe470', 2.2);
+            }
           }
           break;
         }
@@ -1308,6 +1400,9 @@ export class GameRenderer {
           this.spawnImpactStar(ev.x, ev.y, ev.killed ? 11 : ev.crit ? 9 : 6.5, sparkCol);
           if (ev.killed) {
             this.spawnSparkBurst(ev.x, ev.y, 5, '#d61e2e', 1.2, 3.6, 10);
+          }
+          if (ev.crit || ev.killed) {
+            this.spawnFlashLight(ev.x, ev.y, ev.killed ? 26 : 20, '#ffe470', 2.4);
           }
           break;
         }
@@ -1476,7 +1571,8 @@ export class GameRenderer {
               isExplosion: true,
             });
             this.spawnSmokeBurst(ev.x, ev.y, 5, Math.min(34, popoR * 0.8), '#26344a');
-            this.spawnFlashLight(ev.x, ev.y, 64, 'rgba(90, 190, 255, 0.5)', 7);
+            this.spawnFlashLight(ev.x, ev.y, 64, '#5ec2ff', 7, '#e2f8ff');
+            this.spawnScorchEmber(ev.x, ev.y, Math.min(16, popoR * 0.36), '#4ca6ff');
             this.screenBlastFlashTicks = Math.max(this.screenBlastFlashTicks, 1.8);
           } else if (ev.kind === 'explosion') {
             const baseRadius = Math.max(22, (ev.size ?? 24) * 1.38);
@@ -1510,12 +1606,23 @@ export class GameRenderer {
                     ? '#293242'
                     : '#3a363c';
             this.spawnSmokeBurst(ev.x, ev.y, 6, Math.min(36, baseRadius * 0.85), smokeTint);
-            this.spawnFlashLight(ev.x, ev.y, Math.min(68, baseRadius * 1.25), 'rgba(255, 200, 120, 0.18)', 6);
+            const blastCore =
+              lowerCol === '#cc2222'
+                ? '#ffd2d6'
+                : lowerCol === '#55ff66'
+                  ? '#e2ffd8'
+                  : lowerCol === '#4ca6ff'
+                    ? '#e2f8ff'
+                    : '#fff7d8';
+            this.spawnFlashLight(ev.x, ev.y, Math.min(68, baseRadius * 1.28), glowColor, 6.5, blastCore);
+            this.spawnScorchEmber(ev.x, ev.y, Math.min(16, baseRadius * 0.36), ringColor);
             this.screenBlastFlashTicks = Math.max(this.screenBlastFlashTicks, baseRadius >= 46 ? 2.5 : 1.4);
           } else if (ev.kind === 'wall_spark') {
             // Wall-chip masonry dust + bright spark fan bouncing off the impact normal
             const normAng = Math.atan2(ev.vy, ev.vx);
             this.spawnSparkBurst(ev.x, ev.y, 4, '#fff2c2', 1.4, 3.6, 6, normAng, 1.5, 2);
+            this.spawnSparkBurst(ev.x, ev.y, 2, '#62544a', 0.9, 2.2, 8, normAng, 1.8, 1.5);
+            this.spawnImpactStar(ev.x, ev.y, 3.5, '#fff4cc');
             this.spawnSmokeBurst(ev.x, ev.y, 2, 8, '#7a6d62');
           } else if (ev.kind === 'muzzle') {
             this.muzzleFlashes.push({
@@ -1528,7 +1635,7 @@ export class GameRenderer {
               life: 2.6,
               maxLife: 2.6,
             });
-            this.spawnFlashLight(ev.x, ev.y, 26, 'rgba(255, 195, 75, 0.9)', 2.6);
+            this.spawnFlashLight(ev.x, ev.y, 26, '#ffb846', 2.6, '#fff7d6');
           }
           break;
         }
@@ -1710,8 +1817,8 @@ export class GameRenderer {
       life: 2.6,
       maxLife: 2.6,
     });
-    // Cast a compact dynamic muzzle light in dark biomes without washing out pixel art
-    this.spawnFlashLight(mx, my, Math.max(28, radius * 2.4), color, 2.6);
+    // Cast a punchy dynamic muzzle light across dark and lit arenas without washing out pixel art
+    this.spawnFlashLight(mx, my, Math.max(28, radius * 2.5), color, 2.8, coreColor);
   }
 
   /**
@@ -1973,6 +2080,15 @@ export class GameRenderer {
       }
     }
 
+    // Update cooling hot-ember rings overlaid briefly onto fresh explosion scorch decals
+    for (let i = this.scorchEmbers.length - 1; i >= 0; i--) {
+      const em = this.scorchEmbers[i]!;
+      em.life -= ticks;
+      if (em.life <= 0) {
+        this.scorchEmbers.splice(i, 1);
+      }
+    }
+
     // Update muzzle flashes
     for (let i = this.muzzleFlashes.length - 1; i >= 0; i--) {
       const mf = this.muzzleFlashes[i]!;
@@ -2153,6 +2269,7 @@ export class GameRenderer {
     // ------------------------------------------------------------------------
     // LAYER 3: Floor Hazards (Revive Areas, Trap Scorch), Settled Live Corpses, Throne Telegraph, Snares, Shadows, Pickups, Portal
     // ------------------------------------------------------------------------
+    this.renderScorchEmbers(ctx, state, viewLeft, viewTop, w, h);
     this.renderFloorHazards(ctx, state, viewLeft, viewTop, w, h, true);
     for (let i = 0; i < state.corpses.length; i++) {
       const corpse = state.corpses[i]!;
@@ -2330,19 +2447,36 @@ export class GameRenderer {
     for (let i = 0; i < this.flashLights.length; i++) {
       const fl = this.flashLights[i]!;
       const frac = Math.max(0, Math.min(1, fl.life / Math.max(0.1, fl.maxLife)));
+      const easeOut = 1 - (1 - frac) * (1 - frac);
       this.extraLightScratch.push({
         x: fl.x,
         y: fl.y,
         radius: Math.round(Math.min(62, fl.radius * (0.55 + 0.45 * frac))),
         innerRadius: Math.round(Math.min(36, fl.radius * 0.55 * (0.55 + 0.45 * frac))),
         intensity: 1,
+        glowColor: fl.glowColor,
+        glowCoreColor: frac > 0.45 ? fl.coreColor : undefined,
+        glowRadius: Math.round(Math.min(34, Math.max(10, fl.radius * 0.48 * (0.62 + 0.38 * easeOut)))),
+        glowAlpha: Math.min(0.24, (fl.radius >= 50 ? 0.24 : 0.19) * easeOut),
+        priority: true,
       });
     }
-    this.lighting.render(ctx, state, this.camera, playerX, playerY, alpha, this.extraLightScratch, {
-      left: viewLeft,
-      top: viewTop,
-    });
-    this.renderBiomeAmbientParticles(ctx, state.biome, viewLeft, viewTop, w, h);
+    this.renderBiomeAtmosphereGrade(ctx, state.biome, w, h, isSteam);
+    this.lighting.render(
+      ctx,
+      state,
+      this.camera,
+      playerX,
+      playerY,
+      alpha,
+      this.extraLightScratch,
+      {
+        left: viewLeft,
+        top: viewTop,
+      },
+      isSteam,
+    );
+    this.renderBiomeAmbientParticles(ctx, state.map, viewLeft, viewTop, w, h);
     this.renderScreenEffects(ctx, state, w, h);
 
     // ------------------------------------------------------------------------
@@ -2434,14 +2568,18 @@ export class GameRenderer {
         }
       }
     } else {
+      const wallShadow = BUILTIN_WALL_SHADOWS[map.biome] ?? {
+        near: 'rgba(10, 6, 14, 0.40)',
+        far: 'rgba(10, 6, 14, 0.20)',
+      };
       for (let ty = minTy; ty <= maxTy; ty++) {
         const row = ty * map.width;
         const baseY = (ty + 1) * ts;
         for (let tx = minTx; tx <= maxTx; tx++) {
           if ((map.wallMask[row + tx]! & 16) !== 0) {
-            ctx.fillStyle = 'rgba(10, 6, 14, 0.40)';
+            ctx.fillStyle = wallShadow.near;
             ctx.fillRect(tx * ts, baseY, ts, 3);
-            ctx.fillStyle = 'rgba(10, 6, 14, 0.20)';
+            ctx.fillStyle = wallShadow.far;
             ctx.fillRect(tx * ts, baseY + 3, ts, 2);
           }
         }
@@ -3448,6 +3586,13 @@ export class GameRenderer {
     angle: number = casing.angle,
   ): void {
     const drawY = cy - Math.max(0, cz);
+    const glintPeak = cz > 0.35 && Math.abs(Math.sin(angle * 2)) > 0.78;
+    const glintColor =
+      casing.kind === 'energy'
+        ? '#dcffff'
+        : casing.kind === 'bolt'
+          ? '#e8ffea'
+          : '#fffbe0';
     const spr =
       casing.kind === 'shell'
         ? 'sprShotShell'
@@ -3455,11 +3600,23 @@ export class GameRenderer {
           ? 'sprBulletShell'
           : '';
     if (spr && this.sprites.draw(ctx, spr, cx, drawY, { rotation: angle, pixelSnap })) {
+      if (glintPeak) {
+        const gx = Math.round(cx + Math.cos(angle) * (casing.kind === 'shell' ? 1 : 0));
+        const gy = Math.round(drawY - 1);
+        ctx.fillStyle = glintColor;
+        ctx.fillRect(gx, gy, cz >= 2.2 ? 2 : 1, 1);
+        if (cz >= 2.6 && Math.abs(Math.sin(angle * 2)) > 0.93) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(gx, gy - 1, 1, 3);
+        }
+      }
       return;
     }
     ctx.save();
     ctx.translate(pixelSnap ? Math.round(cx) : cx, pixelSnap ? Math.round(drawY) : drawY);
     ctx.rotate(angle);
+    ctx.fillStyle = '#140e0c';
+    ctx.fillRect(-2, -1, 5, 3);
     ctx.fillStyle =
       casing.kind === 'shell'
         ? '#d94538'
@@ -3468,7 +3625,15 @@ export class GameRenderer {
           : casing.kind === 'bolt'
             ? '#70e075'
             : '#e8c44a';
-    ctx.fillRect(-1, -1, 3, 2);
+    ctx.fillRect(-1, 0, 3, 1);
+    if (casing.kind === 'shell') {
+      ctx.fillStyle = '#f2cc4b';
+      ctx.fillRect(1, 0, 1, 1);
+    }
+    if (glintPeak) {
+      ctx.fillStyle = glintColor;
+      ctx.fillRect(casing.kind === 'shell' ? 1 : -1, -1, 1, 1);
+    }
     ctx.restore();
   }
 
@@ -3662,6 +3827,22 @@ export class GameRenderer {
         ctx.fillRect(0, -2, 11, 5);
         ctx.fillStyle = '#c8d0db';
         ctx.fillRect(1, -1, 9, 3);
+        ctx.restore();
+      }
+
+      // Brief crisp 1x directional recoil/breech glint flash immediately on ranged kick
+      if (!isMelee && kick >= 1.6) {
+        const upSign = flipY ? 1 : -1;
+        const cosD = Math.cos(drawAngle);
+        const sinD = Math.sin(drawAngle);
+        const perpX = -sinD * upSign;
+        const perpY = cosD * upSign;
+        const gx = Math.round(anchorX + cosD * 5 + perpX * 2);
+        const gy = Math.round(anchorY + sinD * 5 + perpY * 2);
+        ctx.save();
+        ctx.fillStyle = kick >= 2.8 ? '#ffffff' : '#fff2b0';
+        ctx.fillRect(gx, gy, 1, 1);
+        ctx.fillRect(Math.round(gx - cosD * 2), Math.round(gy - sinD * 2), 1, 1);
         ctx.restore();
       }
 
@@ -4155,16 +4336,34 @@ export class GameRenderer {
         ctx.save();
         ctx.fillStyle = lineColor;
         drawPixelLine(ctx, ex, drawY, endX, endY, 1);
+        const ixEnd = Math.round(endX);
+        const iyEnd = Math.round(endY);
         ctx.fillStyle = '#ffffff';
-        ctx.fillRect(Math.round(endX), Math.round(endY), 1, 1);
+        ctx.fillRect(ixEnd, iyEnd, 1, 1);
+        if (urgent && (tick & 1) === 0) {
+          // Urgent final-beat 1x lock-on reticle ticks at terminus and emitter origin
+          const ixSrc = Math.round(ex);
+          const iySrc = Math.round(drawY);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(ixSrc - 2, iySrc, 1, 1);
+          ctx.fillRect(ixSrc + 2, iySrc, 1, 1);
+          ctx.fillRect(ixSrc, iySrc - 2, 1, 1);
+          ctx.fillRect(ixSrc, iySrc + 2, 1, 1);
+          ctx.fillStyle = lineColor;
+          ctx.fillRect(ixEnd - 2, iyEnd, 1, 1);
+          ctx.fillRect(ixEnd + 2, iyEnd, 1, 1);
+          ctx.fillRect(ixEnd, iyEnd - 2, 1, 1);
+          ctx.fillRect(ixEnd, iyEnd + 2, 1, 1);
+        }
         ctx.restore();
       } else if (enemy.bossId !== 'nuclear_throne') {
         const pulse = 0.5 + 0.5 * Math.sin(this.renderTimeSec * 32 + enemy.id);
+        const urgent = enemy.aiTimer <= 8;
         const isCharge = enemy.aiState === 'charge' || enemy.bossId === 'big_bandit' || enemy.defId === 'snowbot';
         if (isCharge) {
           const rayDist = raycastWallDistance(map, ex, drawY, enemy.aimAngle, 96);
           ctx.save();
-          ctx.fillStyle = '#ff5238';
+          ctx.fillStyle = urgent ? '#ff9668' : '#ff5238';
           for (let d = 6; d < rayDist; d += 6) {
             const dx = Math.round(ex + Math.cos(enemy.aimAngle) * d);
             const dy = Math.round(drawY + Math.sin(enemy.aimAngle) * d);
@@ -4177,8 +4376,9 @@ export class GameRenderer {
         const gx = Math.round(ex + Math.cos(enemy.aimAngle) * muzzleDist);
         const gy = Math.round(drawY + Math.sin(enemy.aimAngle) * muzzleDist);
         const isVenom = enemy.defId === 'scorpion' || enemy.defId === 'gold_scorpion';
-        const glintCol = isVenom ? '#8cff52' : '#ffe047';
-        const armLen = Math.round(3 + pulse * 2);
+        const isGuardian = enemy.defId === 'guardian' || enemy.defId === 'explo_guardian';
+        const glintCol = isVenom ? '#8cff52' : isGuardian ? '#52ff94' : '#ffe047';
+        const armLen = Math.round(3 + pulse * 2 + (urgent ? 1 : 0));
         ctx.save();
         ctx.fillStyle = '#0c0812';
         ctx.fillRect(gx - armLen - 1, gy - 1, armLen * 2 + 3, 3);
@@ -4186,6 +4386,12 @@ export class GameRenderer {
         ctx.fillStyle = glintCol;
         ctx.fillRect(gx - armLen, gy, armLen * 2 + 1, 1);
         ctx.fillRect(gx, gy - armLen, 1, armLen * 2 + 1);
+        if (urgent || isVenom) {
+          ctx.fillRect(gx - 2, gy - 2, 1, 1);
+          ctx.fillRect(gx + 2, gy - 2, 1, 1);
+          ctx.fillRect(gx - 2, gy + 2, 1, 1);
+          ctx.fillRect(gx + 2, gy + 2, 1, 1);
+        }
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(gx - 1, gy - 1, 2, 2);
         ctx.restore();
@@ -4315,6 +4521,71 @@ export class GameRenderer {
    * - `sprTrapScorchMark` scorched fire lanes in front of Scrapyard `fire_trap` wall hazards
    * - Any explicit floor-flat `sprPizzaSewerDecal` / `sprTrapScorchMark` props
    */
+  /**
+   * Renders short-lived flickering hot-ember rings atop fresh blast scorch scars,
+   * strictly clipped to walkable tiles so zero ember specks bleed onto wall roofs.
+   */
+  private renderScorchEmbers(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    state: SimState,
+    viewLeft: number,
+    viewTop: number,
+    w: number,
+    h: number,
+  ): void {
+    if (this.scorchEmbers.length === 0) return;
+    const map = state.map;
+    const ts = map.tileSize || TILE_SIZE;
+    for (let i = 0; i < this.scorchEmbers.length; i++) {
+      const em = this.scorchEmbers[i]!;
+      const frac = Math.max(0, Math.min(1, em.life / Math.max(1, em.maxLife)));
+      if (frac <= 0.02) continue;
+      const r = em.radius;
+      const ry = Math.max(3, Math.round(r * 0.64));
+      if (this.isOutsideView(em.x, em.y, r + 4, viewLeft, viewTop, w, h)) continue;
+      const ix = Math.round(em.x);
+      const iy = Math.round(em.y);
+      ctx.save();
+      if (
+        clipCtxToWalkableTiles(
+          ctx,
+          map.tiles,
+          map.width,
+          map.height,
+          ts,
+          ix - r - 2,
+          iy - ry - 2,
+          ix + r + 3,
+          iy + ry + 3,
+        )
+      ) {
+        const flicker = 0.72 + 0.28 * Math.sin(this.renderTimeSec * 22 + em.seed);
+        const emberAlpha = Math.min(0.85, frac * frac * 0.92 * flicker);
+        ctx.fillStyle = em.outerColor;
+        ctx.globalAlpha = emberAlpha;
+        const count = 8;
+        for (let k = 0; k < count; k++) {
+          const ang = (k / count) * Math.PI * 2 + (em.seed & 7) * 0.37;
+          const jitter = ((em.seed + k * 5) % 3) - 1;
+          const ex = ix + Math.round(Math.cos(ang) * (r * 0.78 + jitter));
+          const ey = iy + Math.round(Math.sin(ang) * (ry * 0.78));
+          ctx.fillRect(ex, ey, k % 3 === 0 ? 2 : 1, 1);
+        }
+        if (frac > 0.35) {
+          ctx.fillStyle = em.hotColor;
+          ctx.globalAlpha = Math.min(0.9, (frac - 0.35) * 1.35 * flicker);
+          for (let k = 0; k < 4; k++) {
+            const ang = (k / 4) * Math.PI * 2 + (em.seed & 15) * 0.29 + 0.4;
+            const ex = ix + Math.round(Math.cos(ang) * (r * 0.48));
+            const ey = iy + Math.round(Math.sin(ang) * (ry * 0.48));
+            ctx.fillRect(ex, ey, 1, 1);
+          }
+        }
+      }
+      ctx.restore();
+    }
+  }
+
   private renderFloorHazards(
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
     state: SimState,
@@ -5067,6 +5338,25 @@ export class GameRenderer {
       ctx.restore();
     }
 
+    // 5b. High-threat enemy projectile silhouette separation in dense bullet hell
+    const isHighThreatOrb =
+      proj.team === 'enemy' && (proj.kind === 'enemy_plasma' || proj.kind === 'boss_orb');
+    const isScorpionOrHeavyEnemy =
+      proj.team === 'enemy' &&
+      proj.kind === 'enemy_bullet' &&
+      (proj.sprite === 'sprScorpionBullet' || proj.radius >= 3.5);
+    const hasSprite = Boolean(proj.sprite && this.sprites.hasSprite(proj.sprite));
+    if (hasSprite && (isHighThreatOrb || isScorpionOrHeavyEnemy)) {
+      const ix = Math.round(px);
+      const iy = Math.round(py);
+      const sepR = Math.max(3, Math.round(proj.radius) + 1);
+      ctx.save();
+      ctx.fillStyle = '#0c0612';
+      ctx.globalAlpha = isHighThreatOrb ? 0.78 : 0.62;
+      drawPixelRing(ctx, ix, iy, sepR, 1);
+      ctx.restore();
+    }
+
     const drew = proj.sprite
       ? this.sprites.draw(ctx, proj.sprite, px, py, {
           frame: Math.floor(tick * 0.4),
@@ -5074,6 +5364,22 @@ export class GameRenderer {
           pixelSnap,
         })
       : false;
+
+    if (drew && isHighThreatOrb && ((tick + proj.id) & 1) === 0) {
+      const ix = Math.round(px);
+      const iy = Math.round(py);
+      const rimR = Math.max(4, Math.round(proj.radius) + 1);
+      ctx.save();
+      ctx.fillStyle = '#dcffe8';
+      ctx.globalAlpha = 0.82;
+      ctx.fillRect(ix - rimR, iy, 1, 1);
+      ctx.fillRect(ix + rimR, iy, 1, 1);
+      ctx.fillRect(ix, iy - rimR, 1, 1);
+      ctx.fillRect(ix, iy + rimR, 1, 1);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ix, iy, 1, 1);
+      ctx.restore();
+    }
 
     if (!drew) {
       const r = Math.max(2, Math.round(proj.radius));
@@ -5138,6 +5444,7 @@ export class GameRenderer {
       const ix = Math.round(st.x);
       const iy = Math.round(st.y);
 
+      const diagR = Math.max(1, Math.round(r * 0.56));
       for (let k = 0; k < 4; k++) {
         const a = st.angle + (k * Math.PI) / 2;
         const ex = ix + Math.cos(a) * r;
@@ -5151,6 +5458,17 @@ export class GameRenderer {
         const ey = iy + Math.sin(a) * r;
         ctx.fillStyle = st.color;
         drawPixelLine(ctx, ix, iy, ex, ey, 1);
+        if (frac > 0.45 && r >= 5) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(Math.round(ix + Math.cos(a) * (r + 2)), Math.round(iy + Math.sin(a) * (r + 2)), 1, 1);
+        }
+      }
+      if (diagR >= 2) {
+        ctx.fillStyle = frac > 0.55 ? '#ffffff' : st.color;
+        for (let k = 0; k < 4; k++) {
+          const da = st.angle + Math.PI / 4 + (k * Math.PI) / 2;
+          drawPixelLine(ctx, ix, iy, ix + Math.cos(da) * diagR, iy + Math.sin(da) * diagR, 1);
+        }
       }
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(ix - 1, iy - 1, 3, 3);
@@ -5274,17 +5592,34 @@ export class GameRenderer {
       const frac = Math.max(0, Math.min(1, mf.life / Math.max(0.1, mf.maxLife)));
       const cosA = Math.cos(mf.angle);
       const sinA = Math.sin(mf.angle);
+      const perpX = -sinA;
+      const perpY = cosA;
       const tipX = Math.round(mf.x + cosA * Math.round(3 * frac));
       const tipY = Math.round(mf.y + sinA * Math.round(3 * frac));
       const discR = Math.max(2, Math.round(Math.min(5, mf.radius * 0.4) * frac));
-      const tongueLen = Math.max(3, Math.round(6 * frac));
+      const tongueLen = Math.max(3, Math.round((mf.radius * 0.68) * frac));
+      const wingLen = Math.max(2, Math.round((mf.radius * 0.44) * frac));
+      const backLen = Math.max(1, Math.round(2.5 * frac));
 
-      ctx.fillStyle = frac > 0.55 ? '#ffffff' : mf.color;
+      // Crisp Vlambeer 1x pixel-stepped 4-point muzzle-flash star (forward spike + swept cross wings)
+      ctx.fillStyle = frac > 0.62 ? '#ffffff' : normalizeOpaqueGlowColor(mf.color);
       drawPixelDisc(ctx, tipX, tipY, discR);
-      drawPixelLine(ctx, tipX, tipY, tipX + cosA * tongueLen, tipY + sinA * tongueLen, 2);
+      drawPixelLine(ctx, tipX, tipY, tipX + cosA * tongueLen, tipY + sinA * tongueLen, frac > 0.45 ? 2 : 1);
+      drawPixelLine(
+        ctx,
+        tipX - perpX * wingLen - cosA,
+        tipY - perpY * wingLen - sinA,
+        tipX + perpX * wingLen - cosA,
+        tipY + perpY * wingLen - sinA,
+        1,
+      );
+      drawPixelLine(ctx, tipX, tipY, tipX - cosA * backLen, tipY - sinA * backLen, 1);
 
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = frac > 0.5 ? '#ffffff' : mf.coreColor;
       ctx.fillRect(tipX - 1, tipY - 1, 3, 3);
+      if (frac > 0.45) {
+        drawPixelLine(ctx, tipX, tipY, tipX + cosA * Math.max(2, Math.round(tongueLen * 0.62)), tipY + sinA * Math.max(2, Math.round(tongueLen * 0.62)), 1);
+      }
     }
     ctx.restore();
   }
@@ -5382,31 +5717,130 @@ export class GameRenderer {
   }
 
   /**
+   * Subtle 1x pixel-stepped perimeter atmosphere grading per biome (zero blurry radial gradients,
+   * leaving the center combat zone razor-crisp for figure-ground clarity).
+   */
+  private renderBiomeAtmosphereGrade(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    biome: BiomeId,
+    w: number,
+    h: number,
+    isSteam: boolean,
+  ): void {
+    const scale = isSteam ? 0.35 : 1;
+    let rgb = '';
+    let baseAlpha = 0;
+    let topHeat = false;
+
+    switch (biome) {
+      case 'desert':
+        rgb = '255, 194, 88';
+        baseAlpha = 0.055;
+        topHeat = true;
+        break;
+      case 'sewers':
+      case 'pizza_sewers':
+        rgb = '12, 54, 34';
+        baseAlpha = 0.14;
+        break;
+      case 'scrapyard':
+        rgb = '32, 44, 58';
+        baseAlpha = 0.13;
+        break;
+      case 'caves':
+      case 'cursed_caves':
+        rgb = biome === 'cursed_caves' ? '48, 12, 56' : '30, 12, 54';
+        baseAlpha = 0.14;
+        break;
+      case 'frozen_city':
+        rgb = '32, 72, 128';
+        baseAlpha = 0.13;
+        break;
+      case 'labs':
+        rgb = '6, 26, 36';
+        baseAlpha = 0.15;
+        break;
+      case 'palace':
+      case 'vault':
+        rgb = '16, 6, 20';
+        baseAlpha = 0.17;
+        break;
+      default:
+        return;
+    }
+
+    const a0 = baseAlpha * scale;
+    if (a0 < 0.01) return;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    if (topHeat) {
+      ctx.fillStyle = `rgba(${rgb}, ${(a0 * 0.45).toFixed(3)})`;
+      ctx.fillRect(0, 0, w, 24);
+      ctx.fillStyle = `rgba(${rgb}, ${(a0 * 0.72).toFixed(3)})`;
+      ctx.fillRect(0, 0, w, 10);
+      ctx.fillStyle = `rgba(218, 144, 58, ${(a0 * 0.55).toFixed(3)})`;
+      ctx.fillRect(0, h - 6, w, 6);
+    } else {
+      if (biome === 'scrapyard' && !isSteam) {
+        ctx.fillStyle = 'rgba(28, 38, 52, 0.05)';
+        ctx.fillRect(0, 0, w, h);
+      } else if (biome === 'palace' && !isSteam) {
+        ctx.fillStyle = 'rgba(12, 4, 16, 0.06)';
+        ctx.fillRect(0, 0, w, h);
+      }
+      const strips: ReadonlyArray<[number, number]> = [
+        [16, a0 * 0.22],
+        [8, a0 * 0.38],
+        [3, a0 * 0.58],
+      ];
+      for (let i = 0; i < strips.length; i++) {
+        const [thick, sa] = strips[i]!;
+        ctx.fillStyle = `rgba(${rgb}, ${sa.toFixed(3)})`;
+        ctx.fillRect(0, 0, w, thick);
+        ctx.fillRect(0, h - thick, w, thick);
+        ctx.fillRect(0, thick, thick, h - thick * 2);
+        ctx.fillRect(w - thick, thick, thick, h - thick * 2);
+      }
+    }
+    ctx.restore();
+  }
+
+  /**
    * Subtle deterministic screen-space biome ambient particles with zero per-frame allocations:
-   * desert dust motes, sewer drips, cave sparkles, frozen snowflakes, lab sparks, palace rad embers.
+   * desert dust motes, sewer drips & floor ripples, scrapyard rain & floor splashes,
+   * cave amethyst/cyan sparkles, frozen dual-depth snowflakes & ice glints, lab sparks, palace rad embers.
    */
   private renderBiomeAmbientParticles(
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
-    biome: BiomeId,
+    map: WorldMap,
     viewLeft: number,
     viewTop: number,
     w: number,
     h: number,
   ): void {
+    const biome = map.biome;
+    const ts = map.tileSize || TILE_SIZE;
+    const isFloorAtScreen = (sx: number, sy: number): boolean => {
+      const tx = Math.floor((viewLeft + sx) / ts);
+      const ty = Math.floor((viewTop + sy) / ts);
+      if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return false;
+      return isWalkable(map.tiles[ty * map.width + tx]!);
+    };
     const t = this.renderTimeSec;
     ctx.save();
 
     switch (biome) {
       case 'desert': {
-        // Warm drifting desert dust motes
-        ctx.fillStyle = 'rgba(248, 215, 148, 0.28)';
-        for (let i = 0; i < 20; i++) {
-          const speedX = 14 + (i % 5) * 4;
-          const speedY = 3 + (i % 3) * 1.5;
-          const sx = wrapMod(i * 53 + t * speedX - viewLeft * 0.35, w);
-          const sy = wrapMod(i * 31 + t * speedY + Math.sin(t * 1.4 + i) * 6 - viewTop * 0.35, h);
-          const sz = i % 4 === 0 ? 2 : 1;
-          ctx.fillRect(Math.floor(sx), Math.floor(sy), sz, 1);
+        // Warm drifting dual-depth desert dust motes (sunlit foreground flecks + gentle golden haze specks)
+        for (let i = 0; i < 24; i++) {
+          const near = i % 3 === 0;
+          const speedX = near ? 20 + (i % 4) * 5 : 11 + (i % 5) * 3;
+          const speedY = near ? 4 + (i % 3) * 1.5 : 2 + (i % 3);
+          const parallax = near ? 0.5 : 0.3;
+          const sx = wrapMod(i * 53 + t * speedX - viewLeft * parallax, w);
+          const sy = wrapMod(i * 31 + t * speedY + Math.sin(t * 1.4 + i) * 5 - viewTop * parallax, h);
+          ctx.fillStyle = near ? 'rgba(255, 228, 166, 0.34)' : 'rgba(242, 202, 132, 0.24)';
+          ctx.fillRect(Math.floor(sx), Math.floor(sy), i % 4 === 0 ? 2 : 1, 1);
         }
         break;
       }
@@ -5425,7 +5859,7 @@ export class GameRenderer {
       }
 
       case 'scrapyard': {
-        // Iconic Scrapyard crisp 1px diagonal white rain streaks (#e8eef2) matching 06_scrapyard_3_3.png!
+        // Iconic Scrapyard crisp 1px diagonal white rain streaks (#e8eef2) + walkable-floor splash ticks
         ctx.fillStyle = '#e8eef2';
         for (let i = 0; i < 12; i++) {
           const spd = 160 + (i % 4) * 28;
@@ -5434,32 +5868,69 @@ export class GameRenderer {
           const sy = wrapMod(i * 47 + 19 + t * spd - viewTop * 0.6, h + 48) - 24;
           drawPixelLine(ctx, sx, sy, sx - len, sy + len, 1);
         }
+        for (let i = 0; i < 14; i++) {
+          const rate = 2.6 + (i % 4) * 0.45;
+          const raw = t * rate + i * 0.61;
+          const slot = Math.floor(raw);
+          const phase = raw - slot;
+          if (phase > 0.36) continue;
+          const sx = wrapMod(slot * 97 + i * 59 - viewLeft, w);
+          const sy = wrapMod(slot * 53 + i * 37 - viewTop, h);
+          if (!isFloorAtScreen(sx, sy)) continue;
+          const ix = Math.floor(sx);
+          const iy = Math.floor(sy);
+          ctx.fillStyle = 'rgba(222, 236, 248, 0.56)';
+          if (phase < 0.16) {
+            ctx.fillRect(ix - 1, iy, 3, 1);
+            ctx.fillRect(ix, iy - 1, 1, 1);
+          } else {
+            ctx.fillRect(ix - 2, iy, 1, 1);
+            ctx.fillRect(ix + 2, iy, 1, 1);
+            ctx.fillRect(ix - 1, iy - 1, 1, 1);
+            ctx.fillRect(ix + 1, iy - 1, 1, 1);
+          }
+        }
         break;
       }
 
       case 'sewers':
       case 'pizza_sewers': {
-        // Falling sewer drips
-        ctx.fillStyle = 'rgba(118, 224, 152, 0.30)';
+        // Falling sewer drips with tiny toxic-green 1x splash ripples landing on walkable floor tiles
         for (let i = 0; i < 16; i++) {
-          const cycle = wrapMod(t * (0.9 + (i % 4) * 0.22) + i * 0.37, 1.8);
-          if (cycle > 1.0) continue;
+          const raw = t * (0.9 + (i % 4) * 0.22) + i * 0.37;
+          const cycle = wrapMod(raw, 1.8);
+          if (cycle > 1.18) continue;
           const sx = wrapMod(i * 67 + 19 - viewLeft * 0.45, w);
-          const sy = wrapMod(i * 41 + cycle * 95 - viewTop * 0.45, h);
-          ctx.fillRect(Math.floor(sx), Math.floor(sy), 1, 3);
+          if (cycle <= 1.0) {
+            const sy = wrapMod(i * 41 + cycle * 95 - viewTop * 0.45, h);
+            ctx.fillStyle = 'rgba(118, 224, 152, 0.32)';
+            ctx.fillRect(Math.floor(sx), Math.floor(sy), 1, 3);
+          } else {
+            const sy = wrapMod(i * 41 + 95 - viewTop * 0.45, h);
+            if (!isFloorAtScreen(sx, sy)) continue;
+            const ix = Math.floor(sx);
+            const iy = Math.floor(sy);
+            ctx.fillStyle = 'rgba(128, 245, 162, 0.42)';
+            ctx.fillRect(ix - 2, iy, 5, 1);
+          }
         }
         break;
       }
 
       case 'caves':
       case 'cursed_caves': {
-        // Twinkling crystal cave sparkles
-        const baseColor = biome === 'cursed_caves' ? '235, 120, 220' : '212, 150, 255';
+        // Twinkling amethyst & cyan crystal cave sparkles
         for (let i = 0; i < 20; i++) {
           const twinkle = Math.sin(t * (2.6 + (i % 4) * 0.8) + i * 1.7);
           if (twinkle <= 0.25) continue;
           const sx = wrapMod(i * 71 + 11 - viewLeft * 0.5, w);
           const sy = wrapMod(i * 43 + 7 - viewTop * 0.5, h);
+          const baseColor =
+            biome === 'cursed_caves'
+              ? '235, 120, 220'
+              : i % 3 === 0
+                ? '112, 242, 255'
+                : '212, 150, 255';
           ctx.fillStyle = `rgba(${baseColor}, ${((twinkle - 0.25) * 0.72).toFixed(3)})`;
           const ix = Math.floor(sx);
           const iy = Math.floor(sy);
@@ -5473,15 +5944,26 @@ export class GameRenderer {
       }
 
       case 'frozen_city': {
-        // Gently drifting frozen snowflakes
-        ctx.fillStyle = 'rgba(235, 248, 255, 0.46)';
-        for (let i = 0; i < 26; i++) {
-          const fallSpd = 14 + (i % 5) * 5;
-          const driftX = -8 - (i % 3) * 3;
-          const sx = wrapMod(i * 47 + t * driftX + Math.sin(t * 2.0 + i) * 7 - viewLeft * 0.3, w);
-          const sy = wrapMod(i * 29 + t * fallSpd - viewTop * 0.3, h);
+        // Gently drifting two-depth frozen snowflakes + crisp icy floor specular glints
+        for (let i = 0; i < 28; i++) {
+          const near = i % 3 === 0;
+          const fallSpd = near ? 19 + (i % 4) * 5 : 11 + (i % 4) * 3;
+          const driftX = near ? -11 - (i % 3) * 3 : -6 - (i % 3) * 2;
+          const parallax = near ? 0.45 : 0.24;
+          const sx = wrapMod(i * 47 + t * driftX + Math.sin(t * 2.0 + i) * 6 - viewLeft * parallax, w);
+          const sy = wrapMod(i * 29 + t * fallSpd - viewTop * parallax, h);
+          ctx.fillStyle = near ? 'rgba(244, 252, 255, 0.56)' : 'rgba(176, 222, 255, 0.36)';
           const sz = i % 5 === 0 ? 2 : 1;
           ctx.fillRect(Math.floor(sx), Math.floor(sy), sz, sz);
+        }
+        for (let i = 0; i < 10; i++) {
+          const gleam = Math.sin(t * (2.2 + (i % 3) * 0.7) + i * 2.3);
+          if (gleam <= 0.62) continue;
+          const sx = wrapMod(i * 83 + 17 - viewLeft, w);
+          const sy = wrapMod(i * 47 + 13 - viewTop, h);
+          if (!isFloorAtScreen(sx, sy)) continue;
+          ctx.fillStyle = `rgba(220, 248, 255, ${((gleam - 0.62) * 1.45).toFixed(3)})`;
+          ctx.fillRect(Math.floor(sx), Math.floor(sy), 2, 1);
         }
         break;
       }
@@ -5861,20 +6343,28 @@ export class GameRenderer {
       }
       placed.push({ x: drawX, y: drawY, halfW });
 
-      // Keep single-pass 1px black outline edges proportional and readable during late fade
-      // (when BitmapFontRenderer's 8-way compounded pass alpha alone drops below ~0.04 on outer edges).
-      if (alpha > 0.04 && alpha < 0.35) {
-        const plainText = stripMarkup(ft.text);
-        const edgeAlpha = Math.min(0.32, alpha * 0.78);
-        for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
-          this.fonts.draw(ctx, plainText, drawX + ox, drawY + oy, ft.font, {
-            align: 'center',
-            baseline: 'bottom',
-            color: '#000000',
-            shadow: false,
-            outline: false,
-            alpha: edgeAlpha,
-          });
+      // Smoothly ramp the reinforced single-pass 1px black outline across late fade (zero step pop)
+      // as BitmapFontRenderer's 8-way compounded edge alpha tapers toward invisibility.
+      const fadeStart = 0.44;
+      const fadePeak = 0.22;
+      if (alpha > 0.02 && alpha < fadeStart) {
+        const blendIn = Math.max(0, Math.min(1, (fadeStart - alpha) / (fadeStart - fadePeak)));
+        const smoothIn = blendIn * blendIn * (3 - 2 * blendIn);
+        const tailOut = Math.max(0, Math.min(1, (alpha - 0.02) / 0.08));
+        const smoothOut = tailOut * tailOut * (3 - 2 * tailOut);
+        const edgeAlpha = Math.min(0.3, alpha * 0.85) * smoothIn * smoothOut;
+        if (edgeAlpha > 0.008) {
+          const plainText = stripMarkup(ft.text);
+          for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+            this.fonts.draw(ctx, plainText, drawX + ox, drawY + oy, ft.font, {
+              align: 'center',
+              baseline: 'bottom',
+              color: '#000000',
+              shadow: false,
+              outline: false,
+              alpha: edgeAlpha,
+            });
+          }
         }
       }
       this.fonts.draw(ctx, ft.text, drawX, drawY, ft.font, {
