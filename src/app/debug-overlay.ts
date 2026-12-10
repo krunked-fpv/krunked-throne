@@ -327,6 +327,12 @@ export class DevPlaytestOverlay {
       window.clearInterval(this.timerId);
       this.timerId = null;
     }
+    if (this.root && typeof document !== 'undefined') {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && this.root.contains(active) && typeof active.blur === 'function') {
+        active.blur();
+      }
+    }
     this.root?.remove();
     this.root = null;
     this.statusEl = null;

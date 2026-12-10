@@ -608,11 +608,13 @@ function triggerSpecialDeathEffect(
     case 'maggot_nest':
     case 'big_maggot': {
       // Authentic Nuclear Throne Wiki parity: BOTH Maggot Nest and Big Maggot burst into 6 Maggots!
+      const areaRt = getAreaRuntime(state);
       const want = 6;
       const spawnCount = Math.min(want, Math.max(0, 16 - countByDefId(state, 'maggot')));
       for (let i = 0; i < spawnCount; i++) {
         const ang = (i / Math.max(1, spawnCount)) * Math.PI * 2 + rng.range(-0.2, 0.2);
         const child = createEnemyEntity(state, 'maggot', x + Math.cos(ang) * 10, y + Math.sin(ang) * 10, rng);
+        areaRt.corpseImmuneUntilTick.set(child.id, state.tick + 5);
         const cm = getEnemyMemory(state, child);
         cm.alerted = true;
         cm.aggroTicks = 120;
@@ -624,10 +626,12 @@ function triggerSpecialDeathEffect(
 
     case 'jungle_fly': {
       // Jungle Fly bursts into 6 Maggots on death!
+      const areaRt = getAreaRuntime(state);
       const spawnCount = Math.min(6, Math.max(0, 16 - countByDefId(state, 'maggot')));
       for (let i = 0; i < spawnCount; i++) {
         const ang = (i / Math.max(1, spawnCount)) * Math.PI * 2 + rng.range(-0.15, 0.15);
         const child = createEnemyEntity(state, 'maggot', x + Math.cos(ang) * 10, y + Math.sin(ang) * 10, rng);
+        areaRt.corpseImmuneUntilTick.set(child.id, state.tick + 5);
         const cm = getEnemyMemory(state, child);
         cm.alerted = true;
         cm.aggroTicks = 120;
@@ -638,10 +642,12 @@ function triggerSpecialDeathEffect(
     }
 
     case 'big_rat': {
+      const areaRt = getAreaRuntime(state);
       const spawnCount = Math.min(3, Math.max(0, 14 - countByDefId(state, 'green_rat')));
       for (let i = 0; i < spawnCount; i++) {
         const ang = (i / Math.max(1, spawnCount)) * Math.PI * 2;
         const child = createEnemyEntity(state, 'green_rat', x + Math.cos(ang) * 10, y + Math.sin(ang) * 10, rng);
+        areaRt.corpseImmuneUntilTick.set(child.id, state.tick + 5);
         const cm = getEnemyMemory(state, child);
         cm.alerted = true;
         cm.aggroTicks = 120;

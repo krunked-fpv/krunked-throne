@@ -582,11 +582,47 @@ export class GameApp {
     this.playtestDrawerOpen = next;
     this.input?.resetHeldState();
     this.input?.clearAllLatches();
+    this.simAccumulator = 0;
     this.presentationDt = 0;
+    this.renderAccumulator = 0;
+    this.hasRenderedFirstFrame = false;
     this.audio?.setPaused(next || this.screen === 'paused');
     if (next) {
-      this.hasRenderedFirstFrame = false;
+      this.input?.setGameplayActive(false);
+      this.canvas?.classList?.toggle('hide-cursor', false);
     } else {
+      if (typeof document !== 'undefined' && document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+        try {
+          document.exitPointerLock();
+        } catch {
+          // Ignore rejected/unsupported pointer lock exits
+        }
+      }
+      this.input?.syncPointerAfterOverlayClose?.(true);
+      this.input?.setGameplayActive(this.screen === 'playing');
+      this.input?.clearAllLatches();
+      this.canvas?.classList?.toggle(
+        'hide-cursor',
+        this.screen === 'playing' && this.input?.getInputMode() !== 'touch',
+      );
+      if (this.screen === 'playing' && this.simState && this.renderer && this.input) {
+        const save = this.saveManager.getData();
+        const cam = this.renderer.getCamera();
+        const aimWorld = this.input.updatePresentationAim(
+          cam,
+          this.simState.player.x,
+          this.simState.player.y,
+          { enemies: this.simState.enemies, map: this.simState.map },
+        );
+        this.renderer.updatePresentation(
+          this.simState,
+          aimWorld.x,
+          aimWorld.y,
+          0,
+          save.render,
+          1,
+        );
+      }
       this.lastFrameMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       this.canvas?.focus?.({ preventScroll: true });
     }
@@ -1741,9 +1777,9 @@ export class GameApp {
       }
     }
 
-    this.input.setGameplayActive(this.screen === 'playing');
+    this.input.setGameplayActive(this.screen === 'playing' && !this.playtestDrawerOpen);
     this.input.clearAllLatches();
-    this.audio.setPaused(false);
+    this.audio.setPaused(this.playtestDrawerOpen);
     this.renderAccumulator = 0;
     this.hasRenderedFirstFrame = false;
     this.syncMusicRouting();
@@ -1814,8 +1850,8 @@ export class GameApp {
           this.screen = 'playing';
           this.simAccumulator = 0;
           this.presentationDt = 0;
-          this.audio.setPaused(false);
-          this.input.setGameplayActive(true);
+          this.audio.setPaused(this.playtestDrawerOpen);
+          this.input.setGameplayActive(!this.playtestDrawerOpen);
           this.input.clearAllLatches();
           this.syncMusicRouting();
         }
@@ -1962,7 +1998,7 @@ export class GameApp {
             this.screen = 'playing';
             this.simAccumulator = 0;
             this.presentationDt = 0;
-            this.input.setGameplayActive(true);
+            this.input.setGameplayActive(!this.playtestDrawerOpen);
             this.input.clearAllLatches();
             this.syncMusicRouting();
           } else {
@@ -2352,7 +2388,7 @@ export class GameApp {
         this.lastPlayerHp = this.simState.player.hp;
         this.resetInterpolationSnapshot();
         this.screen = 'playing';
-        this.input.setGameplayActive(true);
+        this.input.setGameplayActive(!this.playtestDrawerOpen);
         this.input.clearAllLatches();
         this.hasRenderedFirstFrame = false;
         this.flushSimEvents();
@@ -2407,7 +2443,7 @@ export class GameApp {
         this.flushSimEvents();
         if (this.simState.phase === 'playing') {
           this.screen = 'playing';
-          this.input.setGameplayActive(true);
+          this.input.setGameplayActive(!this.playtestDrawerOpen);
           this.input.clearAllLatches();
           this.syncMusicRouting();
         } else {
@@ -2537,7 +2573,7 @@ export class GameApp {
 
       setScreen: (screen: GameScreen): void => {
         this.screen = screen;
-        this.input.setGameplayActive(screen === 'playing');
+        this.input.setGameplayActive(screen === 'playing' && !this.playtestDrawerOpen);
         this.input.clearAllLatches();
         this.hasRenderedFirstFrame = false;
         if (screen === 'game_over') {
@@ -2545,7 +2581,7 @@ export class GameApp {
         } else if (screen === 'victory') {
           this.recordRunEndOnce(true);
         }
-        this.audio.setPaused(screen === 'paused');
+        this.audio.setPaused(this.playtestDrawerOpen || screen === 'paused');
         this.syncMusicRouting();
       },
 

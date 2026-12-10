@@ -1749,6 +1749,8 @@ export function stepProjectiles(
     for (let eIdx = state.enemies.length - 1; eIdx >= 0; eIdx--) {
       const e = state.enemies[eIdx]!;
       if (e.friendly || e.hp <= 0 || e.invulnerable) continue;
+      const immuneUntil = rt.corpseImmuneUntilTick.get(e.id);
+      if (immuneUntil !== undefined && state.tick < immuneUntil) continue;
       if (hitSet?.has(e.id)) continue;
 
       if (circleOverlap(c.x, c.y, hitRadius, e.x, e.y, e.radius)) {

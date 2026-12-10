@@ -31,7 +31,7 @@ import {
   resolveWeaponSpriteName,
   type UiDataProvider,
 } from '@/ui/data-provider';
-import { BitmapFontRenderer } from './bitmap-font';
+import { BitmapFontRenderer, stripMarkup } from './bitmap-font';
 import { CameraController } from './camera';
 import { FloorBuffer, clipCtxToWalkableTiles, fillBiomeRoofRect, getBiomeRoofColor } from './floor-buffer';
 import {
@@ -5861,6 +5861,22 @@ export class GameRenderer {
       }
       placed.push({ x: drawX, y: drawY, halfW });
 
+      // Keep single-pass 1px black outline edges proportional and readable during late fade
+      // (when BitmapFontRenderer's 8-way compounded pass alpha alone drops below ~0.04 on outer edges).
+      if (alpha > 0.04 && alpha < 0.35) {
+        const plainText = stripMarkup(ft.text);
+        const edgeAlpha = Math.min(0.32, alpha * 0.78);
+        for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+          this.fonts.draw(ctx, plainText, drawX + ox, drawY + oy, ft.font, {
+            align: 'center',
+            baseline: 'bottom',
+            color: '#000000',
+            shadow: false,
+            outline: false,
+            alpha: edgeAlpha,
+          });
+        }
+      }
       this.fonts.draw(ctx, ft.text, drawX, drawY, ft.font, {
         align: 'center',
         baseline: 'bottom',

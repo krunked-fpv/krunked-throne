@@ -50,6 +50,7 @@ export interface AreaRuntimeState {
   trackedSpecials: Map<number, TrackedSpecialEnemy>;
   enemyMemory: Map<number, EnemyAiMemory>;
   corpseHitTargets: Map<number, Set<number>>;
+  corpseImmuneUntilTick: Map<number, number>;
   processedCorpseIds: Set<number>;
   bossSummonIds: Set<number>;
   populatingArea: boolean;
@@ -108,6 +109,7 @@ function makeFreshRuntime(state: SimState): AreaRuntimeState {
     trackedSpecials: new Map(),
     enemyMemory: new Map(),
     corpseHitTargets: new Map(),
+    corpseImmuneUntilTick: new Map(),
     processedCorpseIds: new Set(),
     bossSummonIds: new Set(),
     populatingArea: false,

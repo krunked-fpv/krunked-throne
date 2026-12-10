@@ -444,6 +444,35 @@ function drawHudWeaponSpriteShared(
   const fitScale = Math.min(1, boxW / Math.max(1, rect.targetW), boxH / Math.max(1, rect.targetH));
   const visualW = Math.max(10, Math.min(boxW, Math.round(rect.targetW * fitScale)));
 
+  const isBuiltinRaster = sprites.hasSprite('sprHudWeaponSplat');
+  if (isBuiltinRaster) {
+    // Built-In 1x raster weapon sprites already carry crisp 1px dark outer silhouettes;
+    // render their painted art at integer 1x with a slim contrast hairline so heavy weapon
+    // silhouettes stay sharp and distinct over the black ink splat instead of blooming.
+    if (bright) {
+      for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+        drawSpriteIntegerOrFitShared(ctx, sprites, spriteName, 0, boxX + ox, boxY + oy, visualW, boxH, {
+          alpha: 0.42,
+          tintColor: '#eef3ff',
+        });
+      }
+      drawSpriteIntegerOrFitShared(ctx, sprites, spriteName, 0, boxX, boxY, visualW, boxH, {
+        alpha: 1,
+      });
+    } else {
+      for (const [ox, oy] of [[0, -1], [1, 0], [0, 1]] as const) {
+        drawSpriteIntegerOrFitShared(ctx, sprites, spriteName, 0, boxX + ox, boxY + oy, visualW, boxH, {
+          alpha: 0.22,
+          tintColor: '#b4bccf',
+        });
+      }
+      drawSpriteIntegerOrFitShared(ctx, sprites, spriteName, 0, boxX, boxY, visualW, boxH, {
+        alpha: 0.68,
+      });
+    }
+    return { drew: true, visualW };
+  }
+
   if (bright) {
     const outlineAlpha = 0.96;
     for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
@@ -454,7 +483,7 @@ function drawHudWeaponSpriteShared(
     }
     drawSpriteIntegerOrFitShared(ctx, sprites, spriteName, 0, boxX, boxY, visualW, boxH, {
       alpha: 1,
-      tintColor: sprites.hasSprite('sprHudWeaponSplat') ? '#262b38' : '#0e0a12',
+      tintColor: '#0e0a12',
     });
   } else {
     for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
@@ -465,7 +494,7 @@ function drawHudWeaponSpriteShared(
     }
     drawSpriteIntegerOrFitShared(ctx, sprites, spriteName, 0, boxX, boxY, visualW, boxH, {
       alpha: 0.92,
-      tintColor: sprites.hasSprite('sprHudWeaponSplat') ? '#1a1e28' : '#14101a',
+      tintColor: '#14101a',
     });
   }
 
@@ -713,20 +742,25 @@ export function renderTopLeftGameplayHud(
   const secDef = secondarySlot ? data.getWeapon(secondarySlot.weaponId) : undefined;
   const isSteroids = player.mutant === 'steroids';
 
+  const isBuiltinHudRaster = sprites.hasSprite('sprHudWeaponSplat');
   let cursorX = 22;
-  const wepRowY = 18;
+  const wepRowY = isBuiltinHudRaster ? 17 : 18;
+  const activeBoxW = isBuiltinHudRaster ? 24 : 22;
+  const activeBoxH = isBuiltinHudRaster ? 11 : 10;
+  const secBoxW = isBuiltinHudRaster ? 24 : 20;
+  const secBoxH = isBuiltinHudRaster ? 11 : 10;
 
   // Compact painterly black ink-splat backing behind Built-In HUD weapons + ammo counters
   // so active & secondary weapon silhouettes read sharply on bright Desert sand and dark Palace tiles.
-  if (sprites.hasSprite('sprHudWeaponSplat') && (activeSlot || secondarySlot)) {
+  if (isBuiltinHudRaster && (activeSlot || secondarySlot)) {
     const splatSpr = sprites.hasSprite('sprInkBannerRibbon') && secondarySlot ? 'sprInkBannerRibbon' : 'sprHudWeaponSplat';
     const splatDef = sprites.getSprite(splatSpr);
     const splatRect = splatDef?.frames[0];
     if (splatDef && splatRect && splatRect.srcW > 0 && splatRect.srcH > 0) {
-      const estW = secondarySlot ? 92 : 52;
+      const estW = secondarySlot ? 104 : 58;
       const sx = estW / Math.max(1, splatRect.targetW);
-      const sy = 19 / Math.max(1, splatRect.targetH);
-      sprites.draw(ctx, splatSpr, cursorX - 9, wepRowY - 5, {
+      const sy = 18 / Math.max(1, splatRect.targetH);
+      sprites.draw(ctx, splatSpr, cursorX - 9, wepRowY - 4, {
         frame: 0,
         scaleX: sx,
         scaleY: sy,
@@ -738,20 +772,20 @@ export function renderTopLeftGameplayHud(
 
   if (activeSlot) {
     const wepSpr = resolveWeaponSpriteName(activeSlot.weaponId, data);
-    const { visualW } = drawHudWeaponSpriteShared(ctx, sprites, wepSpr, cursorX, wepRowY, 22, 10, true);
+    const { visualW } = drawHudWeaponSpriteShared(ctx, sprites, wepSpr, cursorX, wepRowY, activeBoxW, activeBoxH, true);
 
     if (activeSlot.reloadTicks > 0 && activeSlot.maxReloadTicks > 0) {
       const frac = 1 - Math.max(0, Math.min(1, activeSlot.reloadTicks / activeSlot.maxReloadTicks));
       const rBarW = Math.max(14, visualW);
       ctx.fillStyle = '#000000';
-      ctx.fillRect(cursorX - 1, wepRowY + 10, rBarW + 2, 3);
+      ctx.fillRect(cursorX - 1, wepRowY + activeBoxH, rBarW + 2, 3);
       ctx.fillStyle = '#36323e';
-      ctx.fillRect(cursorX, wepRowY + 11, rBarW, 1);
+      ctx.fillRect(cursorX, wepRowY + activeBoxH + 1, rBarW, 1);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(cursorX, wepRowY + 11, Math.max(1, Math.round(rBarW * frac)), 1);
+      ctx.fillRect(cursorX, wepRowY + activeBoxH + 1, Math.max(1, Math.round(rBarW * frac)), 1);
     }
 
-    cursorX += visualW + 3;
+    cursorX += visualW + (isBuiltinHudRaster ? 4 : 3);
 
     const ammoType = activeDef?.ammoType ?? 'melee';
     if (ammoType !== 'melee') {
@@ -759,13 +793,13 @@ export function renderTopLeftGameplayHud(
       const max = Math.max(1, player.ammoMax[ammoType] ?? 1);
       const low = player.gunWarrantTicks <= 0 && (count === 0 || count / max <= 0.2);
       const countStr = player.gunWarrantTicks > 0 ? 'INF' : String(count);
-      const drawn = fonts.draw(ctx, countStr, cursorX, wepRowY + 1, 'fntM1', {
+      const drawn = fonts.draw(ctx, countStr, cursorX, wepRowY + 2, 'fntM1', {
         color: player.gunWarrantTicks > 0 ? '#ffe047' : low ? '#ff3828' : '#ffffff',
         outline: true,
       });
-      cursorX += Math.max(14, drawn.width) + 6;
+      cursorX += Math.max(14, drawn.width) + (isBuiltinHudRaster ? 7 : 6);
     } else {
-      cursorX += 5;
+      cursorX += 6;
     }
   }
 
@@ -777,8 +811,8 @@ export function renderTopLeftGameplayHud(
       secSpr,
       cursorX,
       wepRowY,
-      20,
-      10,
+      secBoxW,
+      secBoxH,
       isSteroids,
     );
 
@@ -787,14 +821,14 @@ export function renderTopLeftGameplayHud(
         1 - Math.max(0, Math.min(1, secondarySlot.reloadTicks / secondarySlot.maxReloadTicks));
       const rBarW = Math.max(14, visualW);
       ctx.fillStyle = '#000000';
-      ctx.fillRect(cursorX - 1, wepRowY + 10, rBarW + 2, 3);
+      ctx.fillRect(cursorX - 1, wepRowY + secBoxH, rBarW + 2, 3);
       ctx.fillStyle = '#36323e';
-      ctx.fillRect(cursorX, wepRowY + 11, rBarW, 1);
+      ctx.fillRect(cursorX, wepRowY + secBoxH + 1, rBarW, 1);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(cursorX, wepRowY + 11, Math.max(1, Math.round(rBarW * sFrac)), 1);
+      ctx.fillRect(cursorX, wepRowY + secBoxH + 1, Math.max(1, Math.round(rBarW * sFrac)), 1);
     }
 
-    cursorX += visualW + 3;
+    cursorX += visualW + (isBuiltinHudRaster ? 4 : 3);
 
     const secAmmoType = secDef?.ammoType ?? 'melee';
     if (secAmmoType !== 'melee') {
@@ -802,7 +836,7 @@ export function renderTopLeftGameplayHud(
       const secMax = Math.max(1, player.ammoMax[secAmmoType] ?? 1);
       const secLow = player.gunWarrantTicks <= 0 && (secCount === 0 || secCount / secMax <= 0.2);
       const secStr = player.gunWarrantTicks > 0 ? 'INF' : String(secCount);
-      const drawn = fonts.draw(ctx, secStr, cursorX, wepRowY + 1, 'fntM1', {
+      const drawn = fonts.draw(ctx, secStr, cursorX, wepRowY + 2, 'fntM1', {
         color: player.gunWarrantTicks > 0 ? '#ffe047' : secLow ? '#ff3828' : isSteroids ? '#ffffff' : '#c8c8d2',
         outline: true,
       });

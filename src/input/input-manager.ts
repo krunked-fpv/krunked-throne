@@ -177,6 +177,17 @@ export class InputManager {
   private lastWheelSwapMs = -10000;
   private lastMouseClientX: number | null = null;
   private lastMouseClientY: number | null = null;
+  private latestPassiveClientX: number | null = null;
+  private latestPassiveClientY: number | null = null;
+  private capturedPointerIds = new Set<number>();
+  private gamepadBaselineOnKbm: {
+    lx: number;
+    ly: number;
+    rx: number;
+    ry: number;
+    activeButtonCount: number;
+  } | null = null;
+  private captureGamepadBaselineNextPoll = false;
 
   // Edge-triggered simulation latches (cleared on consumeSimInput / clearSimLatches)
   private firePressed = false;
@@ -211,6 +222,8 @@ export class InputManager {
   private attached = false;
   private boundKeyDown = (e: KeyboardEvent) => this.onKeyDown(e);
   private boundKeyUp = (e: KeyboardEvent) => this.onKeyUp(e);
+  private boundCapturePointerMove = (e: PointerEvent) => this.onCapturePointerMove(e);
+  private boundCaptureMouseMove = (e: MouseEvent) => this.onCaptureMouseMove(e);
   private boundPointerDown = (e: PointerEvent) => this.onPointerDown(e);
   private boundPointerMove = (e: PointerEvent) => this.onPointerMove(e);
   private boundPointerUp = (e: PointerEvent) => this.onPointerUp(e);
@@ -375,6 +388,21 @@ export class InputManager {
         this.touch.clearAllTouches();
         this.activeMenuTouchPointerId = null;
       }
+      if (this.deviceMode === 'gamepad' && next === 'kbm') {
+        const dbg = this.gamepad.getRawDebugState();
+        this.gamepadBaselineOnKbm = dbg.connected
+          ? {
+              lx: dbg.lx,
+              ly: dbg.ly,
+              rx: dbg.rx,
+              ry: dbg.ry,
+              activeButtonCount: dbg.activeButtonCount,
+            }
+          : null;
+      } else if (next === 'gamepad') {
+        this.gamepadBaselineOnKbm = null;
+        this.captureGamepadBaselineNextPoll = false;
+      }
       this.deviceMode = next;
     }
     this.onUserInteraction?.(next);
@@ -402,6 +430,8 @@ export class InputManager {
     if (typeof window !== 'undefined') {
       window.addEventListener('keydown', this.boundKeyDown);
       window.addEventListener('keyup', this.boundKeyUp);
+      window.addEventListener('pointermove', this.boundCapturePointerMove, { capture: true, passive: true });
+      window.addEventListener('mousemove', this.boundCaptureMouseMove, { capture: true, passive: true });
       window.addEventListener('pointermove', this.boundPointerMove);
       window.addEventListener('pointerup', this.boundPointerUp);
       window.addEventListener('pointercancel', this.boundPointerCancel);
@@ -456,6 +486,8 @@ export class InputManager {
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.boundKeyDown);
       window.removeEventListener('keyup', this.boundKeyUp);
+      window.removeEventListener('pointermove', this.boundCapturePointerMove, true);
+      window.removeEventListener('mousemove', this.boundCaptureMouseMove, true);
       window.removeEventListener('pointermove', this.boundPointerMove);
       window.removeEventListener('pointerup', this.boundPointerUp);
       window.removeEventListener('pointercancel', this.boundPointerCancel);
@@ -503,9 +535,58 @@ export class InputManager {
     this.mouseButtonsHeld.clear();
     this.lastPointerDownMsByButton.clear();
     this.lastPointerUpMsByButton.clear();
+    this.releaseAllCapturedPointers();
     this.touch.clearAllTouches();
     this.gamepad.resetState();
     this.activeMenuTouchPointerId = null;
+  }
+
+  private releaseAllCapturedPointers(): void {
+    if (this.canvas && typeof this.canvas.releasePointerCapture === 'function') {
+      for (const pointerId of this.capturedPointerIds) {
+        try {
+          if (!this.canvas.hasPointerCapture || this.canvas.hasPointerCapture(pointerId)) {
+            this.canvas.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // Ignore already-released or synthetic pointerIds
+        }
+      }
+    }
+    this.capturedPointerIds.clear();
+  }
+
+  /**
+   * Restores clean live pointer tracking immediately when closing an HTML overlay
+   * (such as the F9 Playtest Drawer): releases any lingering pointer capture, clears
+   * pointer/mouse/touch dedup cooldowns, re-asserts KBM mode without letting a steady
+   * resting gamepad axis snap the reticle back on the first resumed poll, and projects
+   * the latest passively observed viewport cursor coordinate into logical canvas space.
+   */
+  syncPointerAfterOverlayClose(restoreKbm: boolean = true): { x: number; y: number } {
+    this.releaseAllCapturedPointers();
+    this.lastPointerMouseMoveMs = -10000;
+    this.lastAnyTouchMs = -10000;
+    this.lastPointerDownMsByButton.clear();
+    this.lastPointerUpMsByButton.clear();
+    if (restoreKbm) {
+      this.touch.clearAllTouches();
+      this.activeMenuTouchPointerId = null;
+      this.deviceMode = 'kbm';
+      this.gamepadBaselineOnKbm = null;
+      this.captureGamepadBaselineNextPoll = true;
+    }
+    const clientX = this.latestPassiveClientX ?? this.lastMouseClientX;
+    const clientY = this.latestPassiveClientY ?? this.lastMouseClientY;
+    if (this.canvas && clientX !== null && clientY !== null) {
+      const pos = this.mapClientEvent(clientX, clientY);
+      this.pointerLogicalX = pos.x;
+      this.pointerLogicalY = pos.y;
+      this.lastMouseClientX = clientX;
+      this.lastMouseClientY = clientY;
+    }
+    this.pointerMoved = false;
+    return { x: this.pointerLogicalX, y: this.pointerLogicalY };
   }
 
   getPointerLogical(): { x: number; y: number } {
@@ -851,6 +932,7 @@ export class InputManager {
       if (this.canvas && typeof this.canvas.setPointerCapture === 'function') {
         try {
           this.canvas.setPointerCapture(e.pointerId);
+          this.capturedPointerIds.add(e.pointerId);
         } catch {
           // Synthetic PointerEvents do not own an active browser pointerId
         }
@@ -877,6 +959,32 @@ export class InputManager {
       return false;
     }
     return Math.hypot(clientX - this.lastMouseClientX, clientY - this.lastMouseClientY) < 2;
+  }
+
+  private onCapturePointerMove(e: PointerEvent): void {
+    if (!this.canvas || e.pointerType === 'touch') return;
+    if (typeof e.clientX !== 'number' || typeof e.clientY !== 'number') return;
+    this.latestPassiveClientX = e.clientX;
+    this.latestPassiveClientY = e.clientY;
+    if (this.deviceMode === 'kbm') {
+      const pos = this.mapClientEvent(e.clientX, e.clientY);
+      this.pointerLogicalX = pos.x;
+      this.pointerLogicalY = pos.y;
+    }
+  }
+
+  private onCaptureMouseMove(e: MouseEvent): void {
+    if (!this.canvas || isTouchSynthesizedMouseEvent(e)) return;
+    if (typeof e.clientX !== 'number' || typeof e.clientY !== 'number') return;
+    const now = this.nowMsFn();
+    if (now - this.lastAnyTouchMs < TOUCH_COMPAT_MOUSE_WINDOW_MS) return;
+    this.latestPassiveClientX = e.clientX;
+    this.latestPassiveClientY = e.clientY;
+    if (this.deviceMode === 'kbm') {
+      const pos = this.mapClientEvent(e.clientX, e.clientY);
+      this.pointerLogicalX = pos.x;
+      this.pointerLogicalY = pos.y;
+    }
   }
 
   private onPointerMove(e: PointerEvent): void {
@@ -919,6 +1027,7 @@ export class InputManager {
           // ignore synthetic pointer errors
         }
       }
+      this.capturedPointerIds.delete(e.pointerId);
       this.simulateTouchEnd(e.pointerId);
       return;
     }
@@ -934,6 +1043,7 @@ export class InputManager {
   }
 
   private onPointerCancel(e: PointerEvent): void {
+    this.capturedPointerIds.delete(e.pointerId);
     if (e.pointerType === 'touch') {
       this.lastAnyTouchMs = this.nowMsFn();
       this.simulateTouchEnd(e.pointerId);
@@ -1104,7 +1214,94 @@ export class InputManager {
 
   private pollGamepadAndMerge(): GamepadPollResult {
     const gp = this.gamepad.poll();
-    if (gp.hadActivity) {
+    if (!gp.connected) {
+      this.captureGamepadBaselineNextPoll = false;
+      this.gamepadBaselineOnKbm = null;
+    } else if (this.deviceMode === 'kbm') {
+      const dbg = this.gamepad.getRawDebugState();
+      if (this.captureGamepadBaselineNextPoll) {
+        this.captureGamepadBaselineNextPoll = false;
+        this.gamepadBaselineOnKbm = gp.hadActivity
+          ? {
+              lx: dbg.lx,
+              ly: dbg.ly,
+              rx: dbg.rx,
+              ry: dbg.ry,
+              activeButtonCount: dbg.activeButtonCount,
+            }
+          : null;
+        return {
+          ...gp,
+          hadActivity: false,
+          moveX: 0,
+          moveY: 0,
+          aimActive: false,
+          aimMagnitude: 0,
+          fireHeld: false,
+          firePressed: false,
+          activeHeld: false,
+          activePressed: false,
+          swapPressed: false,
+          pickupPressed: false,
+          pausePressed: false,
+          retryPressed: false,
+          menuNavUp: false,
+          menuNavDown: false,
+          menuNavLeft: false,
+          menuNavRight: false,
+          menuConfirm: false,
+          menuBack: false,
+          menuPrevTab: false,
+          menuNextTab: false,
+          menuSecondary: false,
+          menuTertiary: false,
+        };
+      }
+      if (gp.hadActivity) {
+        const base = this.gamepadBaselineOnKbm;
+        const hasNewButtonEdge =
+          gp.firePressed ||
+          gp.activePressed ||
+          gp.swapPressed ||
+          gp.pickupPressed ||
+          gp.pausePressed ||
+          gp.retryPressed ||
+          gp.menuConfirm ||
+          gp.menuBack ||
+          gp.menuPrevTab ||
+          gp.menuNextTab ||
+          gp.menuSecondary ||
+          gp.menuTertiary ||
+          gp.menuNavUp ||
+          gp.menuNavDown ||
+          gp.menuNavLeft ||
+          gp.menuNavRight;
+        const stickDeltaMoved =
+          !base ||
+          Math.hypot(dbg.lx - base.lx, dbg.ly - base.ly) > 0.14 ||
+          Math.hypot(dbg.rx - base.rx, dbg.ry - base.ry) > 0.14 ||
+          dbg.activeButtonCount > base.activeButtonCount;
+        if (hasNewButtonEdge || stickDeltaMoved) {
+          this.gamepadBaselineOnKbm = null;
+          this.setDeviceMode('gamepad');
+        } else {
+          // Ignore unchanging resting axis drift / stuck switches while user is actively on KBM
+          return {
+            ...gp,
+            hadActivity: false,
+            moveX: 0,
+            moveY: 0,
+            aimActive: false,
+            aimMagnitude: 0,
+            fireHeld: false,
+            activeHeld: false,
+          };
+        }
+      } else {
+        this.gamepadBaselineOnKbm = null;
+      }
+    } else if (gp.hadActivity) {
+      this.gamepadBaselineOnKbm = null;
       this.setDeviceMode('gamepad');
     }
 
