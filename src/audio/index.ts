@@ -17,6 +17,10 @@ export {
   RAD_STREAK_WINDOW_MS,
   RAD_STREAK_MAX,
   RAD_STREAK_STEP,
+  SFX_BUS_TRIM,
+  MUSIC_BUS_TRIM,
+  MASTER_CEILING,
+  buildMasterSafetyCurve,
   type AssetSourceOptions,
   type AudioEngineOptions,
   type AudioStats,
@@ -47,6 +51,15 @@ export {
   type SynthVoice,
   type SynthOptions,
 } from './synth-fallback';
+
+export {
+  SFX_RECIPES,
+  WEAPON_VOICE_PREFIX,
+  renderSfx,
+  resolveSfxRecipeId,
+  resolveWeaponVoice,
+  type SfxRecipe,
+} from './synth-sfx';
 
 export {
   SynthMusicSequencer,

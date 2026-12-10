@@ -34,7 +34,7 @@ import {
   setAssetModePreference,
   type AssetBundle,
 } from '@/assets';
-import { AudioEngine } from '@/audio';
+import { AudioEngine, resolveWeaponVoice } from '@/audio';
 import {
   InputManager,
   clientToLogicalCanvas,
@@ -1492,7 +1492,21 @@ export class GameApp {
     const listenX = Number.isFinite(cam.x) && (cam.x !== 0 || cam.y !== 0) ? cam.x : this.simState.player.x;
     const listenY = Number.isFinite(cam.y) && (cam.x !== 0 || cam.y !== 0) ? cam.y : this.simState.player.y;
     // GameApp.syncMusicRouting() is the single source of truth for music & ambience (eliminates area/boss double-fetches)
-    this.audio.consumeEvents(events, listenX, listenY, { handleMusic: false });
+    const player = this.simState.player;
+    this.audio.consumeEvents(events, listenX, listenY, {
+      handleMusic: false,
+      // Fire events originate at the player (who may have moved within the tick); match them to the gun that actually fired so
+      // weapons sharing a fireSound id (SMG / Machinegun / Assault Rifle…) get their own voices.
+      resolveSynthKey: (sound, x, y) => {
+        if (Math.hypot(x - player.x, y - player.y) > 16) return undefined;
+        const active = player.weapons[player.activeSlot];
+        for (const slot of [active, ...player.weapons]) {
+          const wep = slot?.weaponId ? this.dataProvider.getWeapon(slot.weaponId) : null;
+          if (wep?.fireSound === sound) return resolveWeaponVoice(wep.id, sound);
+        }
+        return undefined;
+      },
+    });
     this.triggerRumbleForEvents(events);
 
     let areaChanged = false;

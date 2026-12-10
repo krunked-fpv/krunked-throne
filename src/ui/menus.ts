@@ -7,6 +7,7 @@ import type {
   GameScreen,
   InputDeviceMode,
   KeyBindings,
+  MusicMode,
   MutantDef,
   MutantId,
   MutationId,
@@ -48,6 +49,7 @@ import {
   type UiDataProvider,
 } from './data-provider';
 import { computeUltraIconFrame, renderTopLeftGameplayHud } from './hud';
+import { MUSIC_MODES } from './save';
 
 export const OPAQUE_MENU_BACKDROP = 'rgba(10, 9, 14, 0.96)';
 
@@ -1664,7 +1666,18 @@ export interface MenuRenderContext {
 export type OptionsTab = 'general' | 'controls' | 'keybinds';
 
 const OPTIONS_TABS: readonly OptionsTab[] = ['general', 'controls', 'keybinds'];
-const GENERAL_OPTION_COUNT = 12; // 11 video/audio settings + UNLOCK ALL
+const GENERAL_OPTION_COUNT = 13; // 12 video/audio settings + UNLOCK ALL
+const MUSIC_MODE_LABELS: Readonly<Record<MusicMode, string>> = {
+  full: 'FULL OST',
+  ambience: 'AMBIENCE',
+  off: 'OFF',
+};
+
+function cycleMusicMode(cur: MusicMode, dir = 1): MusicMode {
+  const n = MUSIC_MODES.length;
+  return MUSIC_MODES[(Math.max(0, MUSIC_MODES.indexOf(cur)) + dir + n) % n]!;
+}
+
 const CONTROLS_OPTION_COUNT = 4;
 const KEYBINDS_OPTION_COUNT = 9; // 8 keybinds + reset defaults
 const BASE_CAMPFIRE_ACTION_COUNT = 5; // skin, crown, gold, go, back (+ optional 5=hard_mode)
@@ -2825,6 +2838,12 @@ export class MenuSystem {
             partial: { smoothInterpolation: !curSmooth, pixelSnap: curSmooth },
           });
           actions.push({ type: 'ui_sfx', sound: 'sndClick' });
+        } else if (this.focusedIndex === 12) {
+          actions.push({
+            type: 'update_audio',
+            partial: { musicMode: cycleMusicMode(save.audio.musicMode, dir) },
+          });
+          actions.push({ type: 'ui_sfx', sound: 'sndClick' });
         }
       }
 
@@ -2854,6 +2873,11 @@ export class MenuSystem {
           actions.push({
             type: 'update_render',
             partial: { smoothInterpolation: !curSmooth, pixelSnap: curSmooth },
+          });
+        } else if (this.focusedIndex === 12) {
+          actions.push({
+            type: 'update_audio',
+            partial: { musicMode: cycleMusicMode(save.audio.musicMode) },
           });
         }
         actions.push({ type: 'ui_sfx', sound: 'sndClick' });
@@ -5624,6 +5648,24 @@ export class MenuSystem {
           partial: { smoothInterpolation: !smoothOn, pixelSnap: smoothOn },
         }),
         { focused: this.focusedIndex === 11 },
+      );
+      y += rowStep;
+
+      // 12: MUSIC MODE (appended last so every existing row keeps its index)
+      this.drawSettingsToggleRow(
+        ctx,
+        'opt_music_mode',
+        colLeft,
+        colVal,
+        y,
+        colSpan,
+        'MUSIC MODE',
+        MUSIC_MODE_LABELS[save.audio.musicMode] ?? MUSIC_MODE_LABELS.full,
+        () => ({
+          type: 'update_audio',
+          partial: { musicMode: cycleMusicMode(save.audio.musicMode) },
+        }),
+        { focused: this.focusedIndex === 12 },
       );
 
       const genFooter =

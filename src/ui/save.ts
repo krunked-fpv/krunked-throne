@@ -4,6 +4,7 @@ import type {
   ControlSettings,
   CrownId,
   KeyBindings,
+  MusicMode,
   MutantId,
   MutantSaveProgress,
   RenderSettings,
@@ -192,6 +193,12 @@ function normalizeTargetFps(v: unknown): TargetFps | null {
   return null;
 }
 
+export const MUSIC_MODES: readonly MusicMode[] = ['full', 'ambience', 'off'];
+
+function isMusicMode(v: unknown): v is MusicMode {
+  return (MUSIC_MODES as readonly unknown[]).includes(v);
+}
+
 function isTouchControlsMode(v: unknown): v is TouchControlsMode {
   return v === 'auto' || v === 'off';
 }
@@ -239,6 +246,7 @@ export function createDefaultSaveData(): SaveData {
       musicVolume: 0.65,
       ambienceVolume: 0.5,
       muted: false,
+      musicMode: 'full',
     },
     render: {
       widescreen: false,
@@ -405,6 +413,8 @@ export function validateSaveData(raw: unknown): SaveData {
       musicVolume: clamp01(audioRaw.musicVolume, def.audio.musicVolume),
       ambienceVolume: clamp01(audioRaw.ambienceVolume, def.audio.ambienceVolume),
       muted: boolVal(audioRaw.muted, def.audio.muted),
+      // Saves written before MUSIC MODE existed (or with garbage in the field) migrate to FULL OST.
+      musicMode: isMusicMode(audioRaw.musicMode) ? audioRaw.musicMode : def.audio.musicMode,
     },
     render: {
       widescreen: boolVal(renderRaw.widescreen, def.render.widescreen),
@@ -672,6 +682,7 @@ export class SaveManager {
       musicVolume: clamp01(partial.musicVolume ?? this.data.audio.musicVolume, this.data.audio.musicVolume),
       ambienceVolume: clamp01(partial.ambienceVolume ?? this.data.audio.ambienceVolume, this.data.audio.ambienceVolume),
       muted: partial.muted !== undefined ? Boolean(partial.muted) : this.data.audio.muted,
+      musicMode: isMusicMode(partial.musicMode) ? partial.musicMode : this.data.audio.musicMode,
     };
     this.save();
     return this.data.audio;

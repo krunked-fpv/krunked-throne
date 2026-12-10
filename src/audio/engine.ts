@@ -17,6 +17,7 @@ import type {
   SimEvent,
 } from '@/contracts';
 import { playSynthSound } from './synth-fallback';
+import { SFX_RATE_JITTER_MAX } from './synth-sfx';
 import { SynthMusicSequencer } from './synth-music';
 import {
   MusicRouteContext,
@@ -39,7 +40,32 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   musicVolume: 0.7,
   ambienceVolume: 0.6,
   muted: false,
+  musicMode: 'full',
 };
+
+/**
+ * Bus headroom. SFX sit on top, music is trimmed so a full firefight plus a boss anthem reaches the
+ * master compressor a few dB below full scale; the post-fader safety curve catches what is left.
+ */
+export const SFX_BUS_TRIM = 0.92;
+export const MUSIC_BUS_TRIM = 0.82;
+export const MASTER_CEILING = 0.98;
+
+/**
+ * Transparent below 0.75, rounding smoothly to `MASTER_CEILING`. Input is pre-scaled 0.5x so the
+ * curve covers +/-2.0 and the final output can never hit the DAC's hard digital clip.
+ */
+export function buildMasterSafetyCurve(samples = 2049): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(new ArrayBuffer(samples * 4));
+  const knee = 0.75;
+  const span = MASTER_CEILING - knee;
+  for (let i = 0; i < samples; i++) {
+    const u = ((i * 2) / (samples - 1) - 1) * 2;
+    const a = Math.abs(u);
+    curve[i] = a <= knee ? u : Math.sign(u) * (knee + span * Math.tanh((a - knee) / span));
+  }
+  return curve;
+}
 
 export const MAX_SOUND_VOICES = 4;
 export const MAX_GLOBAL_VOICES = 24;
@@ -161,6 +187,7 @@ interface WebAudioNodes {
   ambienceGain: GainNode;
   musicDuckingGain: GainNode;
   ambienceDuckingGain: GainNode;
+  musicSidechainGain: GainNode;
 }
 
 export class AudioEngine {
@@ -195,6 +222,8 @@ export class AudioEngine {
   private radStreakCount = 0;
   private lastRadPickupMs = -Infinity;
   private lastPitchRate = 1.0;
+  private duckAmount = 0;
+  private duckUntilSec = 0;
 
   // Buffer cache
   private bufferCache = new Map<string, AudioBuffer>();
@@ -259,7 +288,6 @@ export class AudioEngine {
       this.synthSequencer = null;
 
       const masterGain = ctx.createGain();
-      masterGain.connect(ctx.destination);
 
       // Clean soft limiter / dynamics compressor on master bus so intense firefights
       // sound huge & cohesive without harsh digital clipping!
@@ -267,11 +295,11 @@ export class AudioEngine {
       let mixTarget: AudioNode = masterGain;
       if (typeof ctx.createDynamicsCompressor === 'function') {
         limiter = ctx.createDynamicsCompressor();
-        limiter.threshold.setValueAtTime(-9, ctx.currentTime);
-        limiter.knee.setValueAtTime(12, ctx.currentTime);
-        limiter.ratio.setValueAtTime(6, ctx.currentTime);
-        limiter.attack.setValueAtTime(0.003, ctx.currentTime);
-        limiter.release.setValueAtTime(0.12, ctx.currentTime);
+        limiter.threshold.setValueAtTime(-10, ctx.currentTime);
+        limiter.knee.setValueAtTime(10, ctx.currentTime);
+        limiter.ratio.setValueAtTime(4.5, ctx.currentTime);
+        limiter.attack.setValueAtTime(0.004, ctx.currentTime);
+        limiter.release.setValueAtTime(0.14, ctx.currentTime);
         limiter.connect(masterGain);
         mixTarget = limiter;
       }
@@ -283,13 +311,30 @@ export class AudioEngine {
       musicGain.connect(mixTarget);
 
       const musicDuckingGain = ctx.createGain();
-      musicDuckingGain.connect(musicGain);
 
       const ambienceGain = ctx.createGain();
       ambienceGain.connect(mixTarget);
 
       const ambienceDuckingGain = ctx.createGain();
       ambienceDuckingGain.connect(ambienceGain);
+
+      // Music dips for a beat under explosions and cannons so big hits feel big.
+      const musicSidechainGain = ctx.createGain();
+      musicDuckingGain.connect(musicSidechainGain);
+      musicSidechainGain.connect(musicGain);
+
+      // Post-fader safety curve: the very last stage before the DAC.
+      if (typeof ctx.createWaveShaper === 'function') {
+        const safetyIn = ctx.createGain();
+        safetyIn.gain.setValueAtTime(0.5, ctx.currentTime);
+        const safety = ctx.createWaveShaper();
+        safety.curve = buildMasterSafetyCurve();
+        masterGain.connect(safetyIn);
+        safetyIn.connect(safety);
+        safety.connect(ctx.destination);
+      } else {
+        masterGain.connect(ctx.destination);
+      }
 
       this.webAudio = {
         ctx,
@@ -300,6 +345,7 @@ export class AudioEngine {
         ambienceGain,
         musicDuckingGain,
         ambienceDuckingGain,
+        musicSidechainGain,
       };
 
       this.synthSequencer = new SynthMusicSequencer(ctx, musicDuckingGain, ambienceDuckingGain);
@@ -384,10 +430,10 @@ export class AudioEngine {
     if (this.unlocked) {
       if (this.isFallbackMode() && this.synthSequencer) {
         if (this.currentMusic && !this.synthSequencer.isPlayingMusic()) {
-          this.synthSequencer.playMusic(this.currentMusic, 0.35);
+          this.startSynthMusic(this.currentMusic, 0.35);
         }
         if (this.currentAmbience && !this.synthSequencer.isPlayingAmbience()) {
-          this.synthSequencer.playAmbience(this.currentAmbience, 0.5);
+          this.startSynthAmbience(this.currentAmbience, 0.5);
         }
       } else {
         // Steam mode: kick off any music/ambience queued before first gesture
@@ -422,7 +468,9 @@ export class AudioEngine {
    * Updates audio settings (volumes, muted status).
    */
   public applySettings(settings: Partial<AudioSettings>): void {
+    const prevMode = this.settings.musicMode;
     Object.assign(this.settings, settings);
+    if (this.settings.musicMode !== prevMode) this.syncSynthToMusicMode();
 
     if (!this.webAudio) return;
     const { ctx, masterGain, sfxGain, musicGain, ambienceGain } = this.webAudio;
@@ -438,9 +486,57 @@ export class AudioEngine {
       }
     };
     smoothParam(masterGain.gain, masterVol);
-    smoothParam(sfxGain.gain, this.settings.sfxVolume);
-    smoothParam(musicGain.gain, this.settings.musicVolume);
-    smoothParam(ambienceGain.gain, this.settings.ambienceVolume);
+    smoothParam(sfxGain.gain, this.settings.sfxVolume * SFX_BUS_TRIM);
+    smoothParam(
+      musicGain.gain,
+      this.isMusicEnabled() ? this.settings.musicVolume * MUSIC_BUS_TRIM : 0,
+    );
+    smoothParam(ambienceGain.gain, this.isAmbienceEnabled() ? this.settings.ambienceVolume : 0);
+  }
+
+  private isMusicEnabled(): boolean {
+    return this.settings.musicMode === 'full';
+  }
+
+  private isAmbienceEnabled(): boolean {
+    return this.settings.musicMode !== 'off';
+  }
+
+  /**
+   * MUSIC MODE gates the bus gains for both sources (so it works for Steam `.ogg` too); the procedural
+   * sequencer is additionally halted so a muted soundtrack costs no CPU.
+   */
+  private syncSynthToMusicMode(): void {
+    const seq = this.synthSequencer;
+    if (!seq) return;
+    if (!this.isMusicEnabled()) seq.stopMusic(0.3);
+    if (!this.isAmbienceEnabled()) seq.stopAmbience(0.3);
+    if (!this.isFallbackMode() || !this.isWebAudioRunning()) return;
+    if (this.currentMusic && !seq.isPlayingMusic()) this.startSynthMusic(this.currentMusic, 0.5);
+    if (this.currentAmbience && !seq.isPlayingAmbience()) {
+      this.startSynthAmbience(this.currentAmbience, 0.5);
+    }
+  }
+
+  private startSynthMusic(trackKey: string, fadeSec: number): void {
+    if (this.isMusicEnabled()) this.synthSequencer?.playMusic(trackKey, fadeSec);
+  }
+
+  private startSynthAmbience(trackKey: string, fadeSec: number): void {
+    if (this.isAmbienceEnabled()) this.synthSequencer?.playAmbience(trackKey, fadeSec);
+  }
+
+  private duckMusic(amount: number): void {
+    if (!this.webAudio || amount <= 0.02) return;
+    const param = this.webAudio.musicSidechainGain.gain;
+    if (typeof param.setTargetAtTime !== 'function') return;
+    const now = this.webAudio.ctx.currentTime;
+    if (now < this.duckUntilSec && amount < this.duckAmount) return;
+    this.duckAmount = amount;
+    this.duckUntilSec = now + 0.12 + amount * 0.4;
+    param.cancelScheduledValues(now);
+    param.setTargetAtTime(1 - amount, now, 0.012);
+    param.setTargetAtTime(1, now + 0.08 + amount * 0.14, 0.12 + amount * 0.28);
   }
 
   /**
@@ -731,6 +827,8 @@ export class AudioEngine {
       pitchBase?: number;
       volume?: number;
       falloffPx?: number;
+      /** Procedural voice to use instead of `soundKey` when no real audio file exists for it. */
+      synthKey?: string;
     } = {}
   ): boolean {
     const nowMs = this.timeProvider();
@@ -795,8 +893,23 @@ export class AudioEngine {
 
     const jitterAmount = options.pitchJitter ?? DEFAULT_PITCH_JITTER;
     const pitchBase = (options.pitchBase ?? 1.0) * streakBoost;
-    const pitchMultiplier = pitchBase * (1.0 + (Math.random() - 0.5) * 2 * jitterAmount);
+    const jitterRoll = (Math.random() - 0.5) * 2;
+    const pitchMultiplier = pitchBase * (1.0 + jitterRoll * jitterAmount);
     this.lastPitchRate = pitchMultiplier;
+    // Built-in recipes already vary per take, so they get a tighter rate jitter than raw samples.
+    const synthPitch = pitchBase * (1.0 + jitterRoll * Math.min(jitterAmount, SFX_RATE_JITTER_MAX));
+    const playSynth = (): void => {
+      if (!this.webAudio) return;
+      const synth = playSynthSound(this.webAudio.ctx, options.synthKey ?? soundKey, this.webAudio.sfxGain, {
+        volume: effectiveVolume,
+        pitchRate: synthPitch,
+        pan: spatial.pan,
+      });
+      voiceRecord.stop = synth.stop;
+      // Short cues release their polyphony slot early, so 1-tick weapons fire every single shot.
+      if (synth.holdMs !== undefined) voiceRecord.durationMs = synth.holdMs;
+      if (synth.duck) this.duckMusic(synth.duck * Math.min(1, effectiveVolume));
+    };
 
     // 5. Sound playback (Web Audio Buffer vs Steam Lazy-Decode vs Synth Fallback vs Headless)
     const voiceId = this.nextVoiceId++;
@@ -809,7 +922,6 @@ export class AudioEngine {
     };
 
     if (this.webAudio) {
-      const { ctx, sfxGain } = this.webAudio;
       const cachedBuffer = this.bufferCache.get(soundKey) ?? this.bufferCache.get(resolvedKey);
 
       if (cachedBuffer) {
@@ -824,12 +936,7 @@ export class AudioEngine {
           voiceRecord.stop = played.stop;
           voiceRecord.durationMs = played.durationMs;
         } else {
-          const synth = playSynthSound(ctx, soundKey, sfxGain, {
-            volume: effectiveVolume,
-            pitchRate: pitchMultiplier,
-            pan: spatial.pan,
-          });
-          if (synth) voiceRecord.stop = synth.stop;
+          playSynth();
         }
       } else if (
         this.manifest?.sourceMode === 'steam' &&
@@ -862,21 +969,11 @@ export class AudioEngine {
             }
           }
           // Only fall back to synth if fetching/decoding the Steam WAV/OGG genuinely failed
-          const synth = playSynthSound(this.webAudio.ctx, soundKey, this.webAudio.sfxGain, {
-            volume: effectiveVolume,
-            pitchRate: pitchMultiplier,
-            pan: spatial.pan,
-          });
-          if (synth) voiceRecord.stop = synth.stop;
+          playSynth();
         });
       } else {
         // Fallback procedural synthesis
-        const synth = playSynthSound(ctx, soundKey, sfxGain, {
-          volume: effectiveVolume,
-          pitchRate: pitchMultiplier,
-          pan: spatial.pan,
-        });
-        if (synth) voiceRecord.stop = synth.stop;
+        playSynth();
       }
     }
 
@@ -1032,9 +1129,9 @@ export class AudioEngine {
           }
         } else if (this.isWebAudioRunning() && this.synthSequencer && stillUnstarted) {
           if (kind === 'music') {
-            this.synthSequencer.playMusic(trackKey, crossfadeSec);
+            this.startSynthMusic(trackKey, crossfadeSec);
           } else {
-            this.synthSequencer.playAmbience(trackKey, crossfadeSec);
+            this.startSynthAmbience(trackKey, crossfadeSec);
           }
         }
       });
@@ -1049,7 +1146,7 @@ export class AudioEngine {
     if (this.currentMusic === trackKey) {
       if (this.isFallbackMode()) {
         if (this.isWebAudioRunning() && this.synthSequencer && !this.synthSequencer.isPlayingMusic()) {
-          this.synthSequencer.playMusic(trackKey, crossfadeSec);
+          this.startSynthMusic(trackKey, crossfadeSec);
         }
       } else if (this.isWebAudioRunning() && !this.musicSource) {
         this.ensureTrackStarted(trackKey, 'music', crossfadeSec);
@@ -1069,7 +1166,7 @@ export class AudioEngine {
     // Fallback mode (or missing buffer in fallback mode): play original procedural synth music
     if (this.isFallbackMode() && !buffer) {
       if (this.isWebAudioRunning() && this.synthSequencer) {
-        this.synthSequencer.playMusic(trackKey, crossfadeSec);
+        this.startSynthMusic(trackKey, crossfadeSec);
       }
       return;
     }
@@ -1094,7 +1191,7 @@ export class AudioEngine {
     if (this.currentAmbience === trackKey) {
       if (this.isFallbackMode()) {
         if (this.isWebAudioRunning() && this.synthSequencer && !this.synthSequencer.isPlayingAmbience()) {
-          this.synthSequencer.playAmbience(trackKey, crossfadeSec);
+          this.startSynthAmbience(trackKey, crossfadeSec);
         }
       } else if (this.isWebAudioRunning() && !this.ambienceSource) {
         this.ensureTrackStarted(trackKey, 'ambience', crossfadeSec);
@@ -1112,7 +1209,7 @@ export class AudioEngine {
 
     if (this.isFallbackMode() && !buffer) {
       if (this.isWebAudioRunning() && this.synthSequencer) {
-        this.synthSequencer.playAmbience(trackKey, crossfadeSec);
+        this.startSynthAmbience(trackKey, crossfadeSec);
       }
       return;
     }
@@ -1196,7 +1293,14 @@ export class AudioEngine {
     events: readonly SimEvent[],
     listenerX: number = 0,
     listenerY: number = 0,
-    options?: { handleMusic?: boolean }
+    options?: {
+      handleMusic?: boolean;
+      /**
+       * Maps a weapon-fire sound to a weapon-specific procedural voice. Several weapons share one
+       * `fireSound` id in the data tables, so only the host knows which gun actually fired.
+       */
+      resolveSynthKey?: (sound: string, x: number, y: number) => string | undefined;
+    }
   ): void {
     const handleMusic = options?.handleMusic ?? true;
     let hasPortalSfx = false;
@@ -1255,6 +1359,7 @@ export class AudioEngine {
             listenerY,
             pitchJitter: event.pitchJitter,
             volume: event.volume,
+            synthKey: options?.resolveSynthKey?.(event.sound, event.x, event.y),
           });
           break;
         }
@@ -1345,6 +1450,7 @@ export class AudioEngine {
             pitchJitter: 0.05,
             pitchBase: event.killed ? 1.18 : event.crit ? 1.28 : 1.0,
             volume: event.killed || event.crit ? 0.85 : 0.62,
+            synthKey: event.killed ? 'hit_confirm_kill' : 'hit_confirm',
           });
           break;
         }
