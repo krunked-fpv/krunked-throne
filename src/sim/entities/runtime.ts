@@ -46,6 +46,7 @@ export interface RunRuntimeState {
 
 export interface AreaRuntimeState {
   mapRef: WorldMap;
+  areaTicks: number;
   trackedSpecials: Map<number, TrackedSpecialEnemy>;
   enemyMemory: Map<number, EnemyAiMemory>;
   corpseHitTargets: Map<number, Set<number>>;
@@ -103,6 +104,7 @@ export const SPECIAL_DEATH_DEF_IDS: ReadonlySet<string> = new Set([
 function makeFreshRuntime(state: SimState): AreaRuntimeState {
   return {
     mapRef: state.map,
+    areaTicks: 0,
     trackedSpecials: new Map(),
     enemyMemory: new Map(),
     corpseHitTargets: new Map(),

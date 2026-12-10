@@ -260,11 +260,37 @@ function moveEnemy(
   return { hitWall: mv.hitWall, hitX: mv.hitX, hitY: mv.hitY };
 }
 
-function pickLocalPatrolTarget(e: EnemyEntity, mem: EnemyAiMemory, rng: SeededRng, maxRadius: number = 36): void {
-  const ang = rng.range(0, Math.PI * 2);
-  const r = rng.range(14, maxRadius);
-  e.targetX = mem.homeX + Math.cos(ang) * r;
-  e.targetY = mem.homeY + Math.sin(ang) * r;
+const SPAWN_PATROL_GRACE_TICKS = 180;
+
+function pickLocalPatrolTarget(
+  e: EnemyEntity,
+  mem: EnemyAiMemory,
+  rng: SeededRng,
+  maxRadius: number = 36,
+  avoidSpawnState?: SimState,
+  minSpawnDist: number = 0,
+): void {
+  const minDistSq = minSpawnDist * minSpawnDist;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const ang = rng.range(0, Math.PI * 2);
+    const r = rng.range(14, maxRadius);
+    const tx = mem.homeX + Math.cos(ang) * r;
+    const ty = mem.homeY + Math.sin(ang) * r;
+    if (avoidSpawnState) {
+      const sx = avoidSpawnState.map.spawnX;
+      const sy = avoidSpawnState.map.spawnY;
+      const dx = tx - sx;
+      const dy = ty - sy;
+      if (dx * dx + dy * dy < minDistSq) continue;
+      if (hasLineOfSight(avoidSpawnState.map, tx, ty, sx, sy)) continue;
+      if (hasLineOfSight(avoidSpawnState.map, tx, ty, avoidSpawnState.player.x, avoidSpawnState.player.y)) continue;
+    }
+    e.targetX = tx;
+    e.targetY = ty;
+    return;
+  }
+  e.targetX = mem.homeX;
+  e.targetY = mem.homeY;
 }
 
 /**
@@ -275,9 +301,11 @@ function wakeEnemyAndSquad(
   e: EnemyEntity,
   mem: EnemyAiMemory,
   rng: SeededRng,
-  squadWakeRange: number = 88,
+  squadWakeRange: number = 56,
 ): void {
   const player = state.player;
+  const rt = getAreaRuntime(state);
+  const inOpeningGrace = rt.areaTicks < 60;
   mem.alerted = true;
   mem.aggroTicks = 135;
   mem.lastSeenX = player.x;
@@ -285,8 +313,8 @@ function wakeEnemyAndSquad(
 
   // Brief startled beat so enemies NEVER robotically fire on tick 0 of spotting the player
   e.aiState = 'alert';
-  e.aiTimer = rng.int(8, 13);
-  e.attackCooldown = Math.max(e.attackCooldown, rng.int(12, 22));
+  e.aiTimer = inOpeningGrace ? rng.int(10, 15) : rng.int(8, 13);
+  e.attackCooldown = Math.max(e.attackCooldown, inOpeningGrace ? rng.int(18, 26) : rng.int(12, 22));
   emitEvent(state, {
     type: 'enemy_alert',
     entityId: e.id,
@@ -295,9 +323,11 @@ function wakeEnemyAndSquad(
     defId: e.defId,
   });
 
-  // Propagate alert to nearby unalerted squadmates in the same pocket (with staggered reaction)
+  // Propagate alert to nearby unalerted squadmates in the same pocket (tightened radius & cap so peeking one bandit never pulls the whole room)
   const wakeSq = squadWakeRange * squadWakeRange;
-  for (let i = 0; i < state.enemies.length; i++) {
+  const maxChainAllies = state.areaCode === '1-1' && getEffectiveLoop(state) === 0 ? 2 : 5;
+  let wokenAllies = 0;
+  for (let i = 0; i < state.enemies.length && wokenAllies < maxChainAllies; i++) {
     const ally = state.enemies[i]!;
     if (
       ally === e ||
@@ -323,8 +353,9 @@ function wakeEnemyAndSquad(
     allyMem.lastSeenX = player.x;
     allyMem.lastSeenY = player.y;
     ally.aiState = 'alert';
-    ally.aiTimer = rng.int(10, 18);
-    ally.attackCooldown = Math.max(ally.attackCooldown, rng.int(16, 28));
+    ally.aiTimer = inOpeningGrace ? rng.int(12, 20) : rng.int(10, 18);
+    ally.attackCooldown = Math.max(ally.attackCooldown, inOpeningGrace ? rng.int(22, 34) : rng.int(16, 28));
+    wokenAllies += 1;
     emitEvent(state, {
       type: 'enemy_alert',
       entityId: ally.id,
@@ -393,13 +424,23 @@ function stepIdlePatrol(
   speed: number,
   rng: SeededRng,
 ): void {
+  const rt = getAreaRuntime(state);
+  const guardSpawnLos = rt.areaTicks < SPAWN_PATROL_GRACE_TICKS;
+  const minSpawnDist = state.areaCode === '1-1' && getEffectiveLoop(state) === 0 ? 140 : 112;
+  const startX = e.x;
+  const startY = e.y;
+  const hadSpawnLos =
+    guardSpawnLos &&
+    (hasLineOfSight(state.map, startX, startY, state.map.spawnX, state.map.spawnY) ||
+      hasLineOfSight(state.map, startX, startY, state.player.x, state.player.y));
+
   if (mem.pauseTicks > 0) {
     mem.pauseTicks -= 1;
-    moveEnemy(state, e, 0, 0);
+    moveEnemy(state, e, 0, 0, { noSep: guardSpawnLos && !hadSpawnLos });
     return;
   }
   if (mem.moveTicks <= 0) {
-    pickLocalPatrolTarget(e, mem, rng, 34);
+    pickLocalPatrolTarget(e, mem, rng, 34, guardSpawnLos ? state : undefined, minSpawnDist);
     mem.moveTicks = rng.int(14, 28);
   }
   mem.moveTicks -= 1;
@@ -409,12 +450,29 @@ function stepIdlePatrol(
   if (tDist < 6 || mem.moveTicks <= 0) {
     mem.moveTicks = 0;
     mem.pauseTicks = rng.int(22, 54);
-    moveEnemy(state, e, 0, 0);
+    moveEnemy(state, e, 0, 0, { noSep: guardSpawnLos && !hadSpawnLos });
     return;
   }
   e.facing = tdx >= 0 ? 1 : -1;
   e.aimAngle = Math.atan2(tdy, tdx);
-  const mv = moveEnemy(state, e, (tdx / tDist) * speed * 0.52, (tdy / tDist) * speed * 0.52);
+  const mv = moveEnemy(state, e, (tdx / tDist) * speed * 0.52, (tdy / tDist) * speed * 0.52, {
+    noSep: guardSpawnLos && !hadSpawnLos,
+  });
+  if (guardSpawnLos && !hadSpawnLos) {
+    const sdx = e.x - state.map.spawnX;
+    const sdy = e.y - state.map.spawnY;
+    const enteredSpawnZone =
+      sdx * sdx + sdy * sdy < minSpawnDist * minSpawnDist ||
+      hasLineOfSight(state.map, e.x, e.y, state.map.spawnX, state.map.spawnY) ||
+      hasLineOfSight(state.map, e.x, e.y, state.player.x, state.player.y);
+    if (enteredSpawnZone) {
+      e.x = startX;
+      e.y = startY;
+      mem.moveTicks = 0;
+      mem.pauseTicks = rng.int(24, 48);
+      return;
+    }
+  }
   if (mv.hitWall) {
     mem.moveTicks = 0;
     mem.pauseTicks = rng.int(16, 36);
@@ -1174,7 +1232,7 @@ function stepHostileEnemy(
       });
       if (alerted && e.aiState !== 'alert' && hasLos && e.attackCooldown <= 0) {
         e.aiState = 'tell';
-        e.aiTimer = 8;
+        e.aiTimer = 13;
         e.aimAngle = toPlayer;
       }
       break;
@@ -1300,6 +1358,7 @@ function stepHostileEnemy(
     // ------------------------------------------------------------------------
     case 'scorpion': {
       const isGold = e.defId === 'gold_scorpion';
+      const isOpenerScorpion = !isGold && state.areaCode === '1-1' && getEffectiveLoop(state) === 0;
       if (e.aiState === 'tell') {
         // Distinct pre-shot tail coil windup!
         e.facing = dx >= 0 ? 1 : -1;
@@ -1308,7 +1367,7 @@ function stepHostileEnemy(
         moveEnemy(state, e, 0, 0);
         if (e.aiTimer <= 0) {
           e.aiState = 'fire';
-          mem.burstLeft = isGold ? 10 : 6;
+          mem.burstLeft = isGold ? 10 : isOpenerScorpion ? 4 : 6;
           mem.burstGap = 0;
           e.aiTimer = isGold ? 24 : 18;
         }
@@ -1333,14 +1392,14 @@ function stepHostileEnemy(
               sound: mem.burstLeft % 3 === 0 ? def.sounds.fire : undefined,
             });
             mem.burstLeft -= 1;
-            mem.burstGap = isGold ? 1 : 2;
+            mem.burstGap = isGold ? 1 : isOpenerScorpion ? 3 : 2;
           } else {
             mem.burstGap -= 1;
           }
         }
         if (e.aiTimer <= 0 && mem.burstLeft <= 0) {
           e.aiState = 'idle';
-          e.attackCooldown = isGold ? 46 : 64;
+          e.attackCooldown = isGold ? 46 : isOpenerScorpion ? 74 : 64;
           mem.moveTicks = rng.int(16, 28);
           mem.pauseTicks = 0;
         }
@@ -1350,7 +1409,7 @@ function stepHostileEnemy(
         });
         if (alerted && e.aiState !== 'alert' && hasLos && e.attackCooldown <= 0) {
           e.aiState = 'tell';
-          e.aiTimer = isGold ? 11 : 14;
+          e.aiTimer = isGold ? 11 : isOpenerScorpion ? 17 : 14;
           e.aimAngle = toPlayer;
         }
       }
@@ -4730,6 +4789,7 @@ export function stepEntitiesAndAi(
   opts: StepEntitiesOptions = {},
 ): void {
   const rt = getAreaRuntime(state);
+  rt.areaTicks += 1;
   const stillPresent =
     rt.lastScannedEventIdx > 0 &&
     state.events[rt.lastScannedEventIdx - 1] === rt.lastScannedEventRef;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TileType, type InputFrame, type MutantId, type SaveData, type SimState } from '@/contracts';
+import { PLAYER_IFRAMES, TileType, type InputFrame, type MutantId, type SaveData, type SimState } from '@/contracts';
 import {
   AMMO_PICKUP_AMOUNT,
   POST_LOOP_CROWN_IDS,
@@ -974,13 +974,14 @@ describe('Wiki Parity: Game Feel, Rad Canister Skip Streak, Difficulty, Bugs #1 
     expect(pState.events.some((e) => e.type === 'particle' && e.sprite === 'sprPortalClear')).toBe(true);
     expect(pState.events.some((e) => e.type === 'sfx' && e.sound === 'sndExplosionCar')).toBe(true);
 
-    // 2. Distinguished i-frames (5 projectile vs 11 contact) + 2-tick melee deflection hitstop!
+    // 2. Distinguished arcade i-frames (PLAYER_IFRAMES=9 projectile vs 11 contact) + 2-tick melee deflection hitstop!
     const ifr = createInitialSimState({ mutant: 'fish', seed: 9611 });
     clearBox(ifr, 8, 6);
     const iRng = SeededRng.fromState(ifr.rngState);
     applyDamageToPlayer(ifr, 1, 'BANDIT BULLET', 'sprEnemyBullet1', iRng, { isProjectile: true });
     expect(ifr.player.iframes).toBe(PLAYER_PROJECTILE_IFRAMES);
-    expect(PLAYER_PROJECTILE_IFRAMES).toBe(5);
+    expect(PLAYER_PROJECTILE_IFRAMES).toBe(PLAYER_IFRAMES);
+    expect(PLAYER_IFRAMES).toBe(9);
     ifr.player.iframes = 0;
     applyDamageToPlayer(ifr, 1, 'BANDIT CONTACT', 'sprBanditIdle', iRng, { isContact: true });
     expect(ifr.player.iframes).toBe(PLAYER_CONTACT_IFRAMES);

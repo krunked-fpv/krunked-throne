@@ -10,7 +10,7 @@ export const TILE_SIZE = 16;
 export const LOGICAL_WIDTH_4_3 = 320;
 export const LOGICAL_WIDTH_16_9 = 426;
 export const LOGICAL_HEIGHT = 240;
-export const PLAYER_IFRAMES = 10;
+export const PLAYER_IFRAMES = 9;
 
 // ============================================================================
 // 1. ASSET MANIFEST & ORACLE CONTRACTS (@extractor -> @renderer, @audio, @gameplay)

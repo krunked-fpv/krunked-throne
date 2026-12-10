@@ -32,7 +32,7 @@ import {
 } from '@/ui/data-provider';
 import { BitmapFontRenderer } from './bitmap-font';
 import { CameraController } from './camera';
-import { FloorBuffer, fillBiomeRoofRect, getBiomeRoofColor } from './floor-buffer';
+import { FloorBuffer, clipCtxToWalkableTiles, fillBiomeRoofRect, getBiomeRoofColor } from './floor-buffer';
 import {
   SHARED_GLOW_CACHE,
   fillPixelDisc,
@@ -2093,13 +2093,16 @@ export class GameRenderer {
       }
     }
 
-    // Pass 2b: Authentic Steam organic jagged wall edges (`sprWall*Out`, 24x32, orig=(4,12)) on ALL exposed perimeter
-    // wall tiles, then cleanly mask adjacent outer roof tiles (`wMask === 0`) at `topY = py - 8` so organic fringe ONLY
-    // overhangs walkable floor edges with ZERO seam on the solid outer roof mass (matches 11b_levelup.png)!
-    if (this.bundle.sourceMode === 'steam' && this.sprites.hasSprite(wallOutSpr)) {
-      const outDef = this.sprites.getSprite(wallOutSpr);
-      // Steam sprWall*Out has originY=12 (already baked with -8 roof overhang); fallback to -8 if originY < 8
-      const outOffsetY = outDef && outDef.originY >= 8 ? 0 : -8;
+    // Pass 2b: Organic jagged wall edges (`sprWall*Out`, e.g. 24x32, orig=(4,12)) on ALL exposed perimeter wall tiles.
+    // Ignore compact 18x18 1-frame fallback contour placeholders so Built-In Art preserves clean roofs until raster PNGs ship.
+    const outDef = this.sprites.getSprite(wallOutSpr);
+    const hasOrganicWallOut =
+      this.sprites.hasSprite(wallOutSpr) &&
+      outDef !== undefined &&
+      (outDef.width > ts + 2 || outDef.height > ts + 2 || outDef.originY >= 8);
+    if (hasOrganicWallOut) {
+      // Oversized sprWall*Out carries originY >= 8 (already baked with -8 roof overhang); offset -8 otherwise
+      const outOffsetY = outDef.originY >= 8 ? 0 : -8;
       for (let ty = minTy; ty <= maxTy; ty++) {
         const row = ty * map.width;
         for (let tx = minTx; tx <= maxTx; tx++) {
@@ -2139,7 +2142,17 @@ export class GameRenderer {
               }
             }
             if (nearPerim) {
-              fillBiomeRoofRect(ctx, map.biome, tx * ts, topY, ts, ts, tx * ts, topY, true);
+              fillBiomeRoofRect(
+                ctx,
+                map.biome,
+                tx * ts,
+                topY,
+                ts,
+                ts,
+                tx * ts,
+                topY,
+                this.bundle.sourceMode === 'steam',
+              );
             }
           }
         }
@@ -2889,7 +2902,6 @@ export class GameRenderer {
       sprName = 'sprPillar';
     }
     const sprDef = this.sprites.getSprite(sprName);
-    const isSteam = this.bundle.sourceMode === 'steam';
 
     // Honor prop.flipX (and default East 7-3 Throne Generators to face inward toward the Throne)
     const flipX =
@@ -2937,7 +2949,7 @@ export class GameRenderer {
     if (isGlintChest) {
       if (prop.hurtFlashTicks > 0) {
         propFrame = 1; // Authentic pure-white flash frame
-        useSyntheticFlash = !isSteam;
+        useSyntheticFlash = !this.sprites.hasSprite(sprName);
       } else {
         const glintCycle = (tick + prop.id * 41) % 156; // 5.2s period at 30 Hz
         if (glintCycle < 10) {
@@ -2951,7 +2963,7 @@ export class GameRenderer {
     } else if (sprDef && sprDef.frames.length > 1) {
       if (sprName.endsWith('Hurt')) {
         propFrame = prop.hurtFlashTicks >= 3 ? 0 : 1;
-        useSyntheticFlash = !isSteam;
+        useSyntheticFlash = !this.sprites.hasSprite(sprName);
       } else {
         propFrame = Math.floor(tick * 0.15);
       }
@@ -3300,24 +3312,28 @@ export class GameRenderer {
       });
     }
 
-    // Player body: on Steam pack, let native *Hurt sprites drive hurt presentation at crisp 1.0x integer scale!
-    const isSteam = this.bundle.sourceMode === 'steam';
-    const hasNativeHurtSprite = charSprite.endsWith('Hurt');
+    // Player body: whenever a multi-frame native *Hurt sprite is loaded, let it drive hurt presentation at crisp 1.0x integer scale!
+    const charDef = this.sprites.getSprite(charSprite);
+    const hasNativeHurtSprite =
+      charSprite.endsWith('Hurt') &&
+      this.sprites.hasSprite(charSprite) &&
+      charDef !== undefined &&
+      charDef.frames.length >= 2;
     const blinkAlpha =
       player.iframes > 0 && player.hurtFlashTicks === 0 && Math.floor(player.iframes / 2) % 2 === 0
         ? 0.55
         : 1;
     const rollRotation = player.rolling ? (state.tick * 0.65 * player.facing) : 0;
-    const playerWhiteFlash = player.hurtFlashTicks >= 3 && !(isSteam && hasNativeHurtSprite);
+    const playerWhiteFlash = player.hurtFlashTicks >= 3 && !hasNativeHurtSprite;
     const playerScaleX = 1;
     const playerScaleY = 1;
     const playerFrame =
-      isSteam && hasNativeHurtSprite && player.hurtFlashTicks > 0
+      hasNativeHurtSprite && player.hurtFlashTicks > 0
         ? player.hurtFlashTicks >= 4
           ? 0
           : player.hurtFlashTicks >= 2
             ? 1
-            : 2
+            : Math.min(2, charDef.frames.length - 1)
         : Math.floor(player.animFrame);
 
     // Odinfall-style translucent dash/roll pixel afterimages!
@@ -3468,7 +3484,6 @@ export class GameRenderer {
     const def = this.data.getEnemy(enemy.defId);
     const moving = Math.hypot(enemy.vx, enemy.vy) > 0.25;
     const prefix = resolveEnemySpritePrefix(enemy.defId, enemy.bossId);
-    const isSteam = this.bundle.sourceMode === 'steam';
     const isLilHunterSpiral = enemy.bossId === 'lil_hunter' && enemy.aiState === 'death_spiral';
 
     let sprName: string;
@@ -3571,9 +3586,14 @@ export class GameRenderer {
 
     // On 7-3 Nuclear Throne hurt, flash the ENTIRE composite silhouette pure solid white (part_4.mp4 00:16-00:19)!
     // Keep 1x integer scale (zero mixel squash/stretch on 1x pixel grid).
-    const hasNativeHurt = sprName.endsWith('Hurt') || sprName.endsWith('SleepHurt');
+    const enemySprDef = this.sprites.getSprite(sprName);
+    const hasNativeHurt =
+      (sprName.endsWith('Hurt') || sprName.endsWith('SleepHurt')) &&
+      this.sprites.hasSprite(sprName) &&
+      enemySprDef !== undefined &&
+      enemySprDef.frames.length >= 2;
     const isThroneHurt = enemy.bossId === 'nuclear_throne' && enemy.hurtFlashTicks > 0;
-    const pureWhiteFlash = isThroneHurt || (enemy.hurtFlashTicks >= 3 && !(isSteam && hasNativeHurt));
+    const pureWhiteFlash = isThroneHurt || (enemy.hurtFlashTicks >= 3 && !hasNativeHurt);
     const impactScaleX = 1;
     const impactScaleY = 1;
     const tremorX =
@@ -3652,12 +3672,12 @@ export class GameRenderer {
     }
 
     const enemyFrame =
-      isSteam && hasNativeHurt && enemy.hurtFlashTicks > 0
+      hasNativeHurt && enemy.hurtFlashTicks > 0
         ? enemy.hurtFlashTicks >= 3
           ? 0
           : enemy.hurtFlashTicks >= 2
             ? 1
-            : 2
+            : Math.min(2, (enemySprDef?.frames.length ?? 1) - 1)
         : Math.floor(enemy.animFrame || tick * 0.2);
 
     const drew = this.sprites.draw(ctx, sprName, ex + tremorX, drawY, {
@@ -3953,52 +3973,137 @@ export class GameRenderer {
         });
       } else if (prop.kind === 'fire_trap' && hasTrapScorch) {
         if (this.isOutsideView(prop.x, prop.y, 72, viewLeft, viewTop, w, h)) continue;
-        // Offset scorch mark slightly onto adjacent walkable floor lane in front of the wall trap
+        // Prefer the true wall-backed firing lane (solid behind, >= 2 walkable tiles ahead), falling back to adjacent floor.
         const tx = Math.floor(prop.x / ts);
         const ty = Math.floor(prop.y / ts);
+        const laneDirs: ReadonlyArray<[number, number]> = [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ];
         let ox = 0;
         let oy = 12;
-        if (tx + 1 < map.width && isWalkable(map.tiles[ty * map.width + (tx + 1)]!)) {
-          ox = 20;
-          oy = 0;
-        } else if (tx > 0 && isWalkable(map.tiles[ty * map.width + (tx - 1)]!)) {
-          ox = -20;
-          oy = 0;
-        } else if (ty > 0 && isWalkable(map.tiles[(ty - 1) * map.width + tx]!)) {
-          ox = 0;
-          oy = -20;
-        } else if (ty + 1 < map.height && isWalkable(map.tiles[(ty + 1) * map.width + tx]!)) {
-          ox = 0;
-          oy = 20;
+        let matchedLane = false;
+        const tileWalkable = (x: number, y: number): boolean =>
+          x >= 0 && y >= 0 && x < map.width && y < map.height && isWalkable(map.tiles[y * map.width + x]!);
+        for (let d = 0; d < laneDirs.length; d++) {
+          const [ldx, ldy] = laneDirs[d]!;
+          if (!tileWalkable(tx - ldx, ty - ldy) && tileWalkable(tx + ldx, ty + ldy) && tileWalkable(tx + ldx * 2, ty + ldy * 2)) {
+            ox = ldx * 20;
+            oy = ldy * 20;
+            matchedLane = true;
+            break;
+          }
         }
-        this.sprites.draw(ctx, 'sprTrapScorchMark', prop.x + ox, prop.y + oy, {
-          frame: 0,
-          alpha: 0.65,
-          pixelSnap,
-        });
+        if (!matchedLane) {
+          if (tileWalkable(tx + 1, ty)) {
+            ox = 20;
+            oy = 0;
+          } else if (tileWalkable(tx - 1, ty)) {
+            ox = -20;
+            oy = 0;
+          } else if (tileWalkable(tx, ty - 1)) {
+            ox = 0;
+            oy = -20;
+          } else if (tileWalkable(tx, ty + 1)) {
+            ox = 0;
+            oy = 20;
+          }
+        }
+        const drawX = prop.x + ox;
+        const drawY = prop.y + oy;
+        const scorchDef = this.sprites.getSprite('sprTrapScorchMark');
+        const sLeft = scorchDef ? scorchDef.originX : 40;
+        const sTop = scorchDef ? scorchDef.originY : 40;
+        const sRight = scorchDef ? scorchDef.width - scorchDef.originX : 40;
+        const sBot = scorchDef ? scorchDef.height - scorchDef.originY : 40;
+        ctx.save();
+        if (
+          clipCtxToWalkableTiles(
+            ctx,
+            map.tiles,
+            map.width,
+            map.height,
+            ts,
+            drawX - sLeft,
+            drawY - sTop,
+            drawX + sRight,
+            drawY + sBot,
+          )
+        ) {
+          this.sprites.draw(ctx, 'sprTrapScorchMark', drawX, drawY, {
+            frame: 0,
+            alpha: 0.65,
+            pixelSnap,
+          });
+        }
+        ctx.restore();
       } else if (prop.sprite === 'sprPizzaSewerDecal' || prop.sprite === 'sprTrapScorchMark') {
         if (this.isOutsideView(prop.x, prop.y, 64, viewLeft, viewTop, w, h)) continue;
-        this.sprites.draw(ctx, prop.sprite, prop.x, prop.y, {
-          frame: 0,
-          alpha: prop.sprite === 'sprTrapScorchMark' ? 0.68 : 0.92,
-          pixelSnap,
-        });
+        const decDef = this.sprites.getSprite(prop.sprite);
+        const dLeft = decDef ? decDef.originX : 40;
+        const dTop = decDef ? decDef.originY : 40;
+        const dRight = decDef ? decDef.width - decDef.originX : 40;
+        const dBot = decDef ? decDef.height - decDef.originY : 40;
+        ctx.save();
+        if (
+          clipCtxToWalkableTiles(
+            ctx,
+            map.tiles,
+            map.width,
+            map.height,
+            ts,
+            prop.x - dLeft,
+            prop.y - dTop,
+            prop.x + dRight,
+            prop.y + dBot,
+          )
+        ) {
+          this.sprites.draw(ctx, prop.sprite, prop.x, prop.y, {
+            frame: 0,
+            alpha: prop.sprite === 'sprTrapScorchMark' ? 0.68 : 0.92,
+            pixelSnap,
+          });
+        }
+        ctx.restore();
       }
     }
 
-    // 2. Enemy-backed `fire_trap` entities also cast `sprTrapScorchMark` along their firing lane
+    // 2. Enemy-backed `fire_trap` entities also cast `sprTrapScorchMark` along their firing lane (strictly clipped to floor)
     if (hasTrapScorch) {
+      const scorchDef = this.sprites.getSprite('sprTrapScorchMark');
+      const sLeft = scorchDef ? scorchDef.originX : 40;
+      const sTop = scorchDef ? scorchDef.originY : 40;
+      const sRight = scorchDef ? scorchDef.width - scorchDef.originX : 40;
+      const sBot = scorchDef ? scorchDef.height - scorchDef.originY : 40;
       for (let i = 0; i < state.enemies.length; i++) {
         const e = state.enemies[i]!;
         if (e.defId !== 'fire_trap') continue;
         if (this.isOutsideView(e.x, e.y, 72, viewLeft, viewTop, w, h)) continue;
-        const ox = Math.cos(e.aimAngle) * 24;
-        const oy = Math.sin(e.aimAngle) * 24;
-        this.sprites.draw(ctx, 'sprTrapScorchMark', e.x + ox, e.y + oy, {
-          frame: 0,
-          alpha: 0.65,
-          pixelSnap,
-        });
+        const drawX = e.x + Math.cos(e.aimAngle) * 24;
+        const drawY = e.y + Math.sin(e.aimAngle) * 24;
+        ctx.save();
+        if (
+          clipCtxToWalkableTiles(
+            ctx,
+            map.tiles,
+            map.width,
+            map.height,
+            ts,
+            drawX - sLeft,
+            drawY - sTop,
+            drawX + sRight,
+            drawY + sBot,
+          )
+        ) {
+          this.sprites.draw(ctx, 'sprTrapScorchMark', drawX, drawY, {
+            frame: 0,
+            alpha: 0.65,
+            pixelSnap,
+          });
+        }
+        ctx.restore();
       }
     }
   }

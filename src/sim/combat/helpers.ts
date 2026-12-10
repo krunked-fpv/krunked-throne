@@ -1,4 +1,5 @@
 import {
+  PLAYER_IFRAMES,
   type AmmoType,
   type CasingEntity,
   type CorpseEntity,
@@ -51,8 +52,8 @@ export const MINI_AMMO_PACK_SIZE: Record<AmmoType, number> = {
   energy: 6,
 };
 
-/** Authentic NT i-frame distinction: projectile hits grant 5 ticks vs contact/melee 11 ticks. */
-export const PLAYER_PROJECTILE_IFRAMES = 5;
+/** Fair arcade i-frame distinction driven from canonical PLAYER_IFRAMES (9 ticks / 300ms projectile vs 11 ticks contact/melee). */
+export const PLAYER_PROJECTILE_IFRAMES = PLAYER_IFRAMES;
 export const PLAYER_CONTACT_IFRAMES = 11;
 
 export type UnlockEventKind =
@@ -1312,24 +1313,30 @@ export function applyDamageToEnemy(
   }
 
   // Health drop (ONLY drops when wounded or Chicken headless, never at full HP or with Crown of Life!)
+  // Mild critical pity bonus below 25% HP keeps frantic scrambles recoverable without trivializing healing.
   const needsHp = player.hp < player.maxHp || player.headlessTicks > 0;
-  const missingHpRatio = player.maxHp > 0 ? Math.max(0, 1 - player.hp / player.maxHp) : 0;
-  if (needsHp && state.crown !== 'life' && rng.chance((0.06 + missingHpRatio * 0.16) * dropMult)) {
+  const hpRatio = player.maxHp > 0 ? player.hp / player.maxHp : 1;
+  const missingHpRatio = Math.max(0, 1 - hpRatio);
+  const criticalHpPity = hpRatio < 0.25 || player.headlessTicks > 0 ? 0.1 : 0;
+  if (needsHp && state.crown !== 'life' && rng.chance((0.06 + missingHpRatio * 0.16 + criticalHpPity) * dropMult)) {
     spawnPickup(state, 'hp', enemy.x, enemy.y, { value: 2 }, rng);
   }
 
-  // Ammo drop (scales inversely with active weapon fullness; holding 2 cursed weapons converts to cursed_ammo!)
+  // Ammo drop (scales inversely with active weapon fullness + mild critical pity below 20% active ammo;
+  // holding 2 cursed weapons converts to cursed_ammo!)
   const dualCursed = Boolean(player.weapons[0]?.cursed && player.weapons[1]?.cursed);
   if (state.crown !== 'guns') {
     const activeWep = getWeaponDef(player.weapons[player.activeSlot]?.weaponId ?? 'revolver');
-    const ammoFill =
-      activeWep.ammoType !== 'melee' && player.ammoMax[activeWep.ammoType] > 0
-        ? Math.min(1, player.ammo[activeWep.ammoType] / player.ammoMax[activeWep.ammoType])
-        : 0.5;
-    const scarcityBoost = 1 + (1 - ammoFill) * 0.65;
+    const isRangedActive = activeWep.ammoType !== 'melee' && player.ammoMax[activeWep.ammoType] > 0;
+    const ammoFill = isRangedActive
+      ? Math.min(1, player.ammo[activeWep.ammoType] / player.ammoMax[activeWep.ammoType])
+      : 0.5;
+    const isCritLowAmmo = isRangedActive && ammoFill < 0.2;
+    const scarcityBoost = 1 + (1 - ammoFill) * 0.65 + (isCritLowAmmo ? 0.45 : 0);
+    const activeAffinity = isCritLowAmmo ? 0.8 : 0.65;
     if (rng.chance(0.11 * scarcityBoost * dropMult)) {
       const chosenAmmo =
-        activeWep.ammoType !== 'melee' && rng.chance(0.65)
+        activeWep.ammoType !== 'melee' && rng.chance(activeAffinity)
           ? activeWep.ammoType
           : rng.pick(NON_MELEE_AMMO_TYPES);
       if (dualCursed) {
@@ -1448,7 +1455,7 @@ export function applyDamageToPlayer(
 
   const alreadyHeadless = player.mutant === 'chicken' && player.headlessTicks > 0;
   player.hp = alreadyHeadless ? 0 : player.hp - dmg;
-  // Authentic NT i-frames: projectiles/explosions grant 5 ticks; contact/melee grant 11 ticks!
+  // Distinguished arcade i-frames: projectiles/explosions grant PLAYER_IFRAMES (9 ticks); contact/melee grant 11 ticks.
   player.iframes = opts.isProjectile ? PLAYER_PROJECTILE_IFRAMES : PLAYER_CONTACT_IFRAMES;
   player.hurtFlashTicks = 6;
   player.lastDamageCause = cause;

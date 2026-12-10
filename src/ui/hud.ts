@@ -577,7 +577,13 @@ export function renderTopLeftGameplayHud(
   const innerW = barW - 4;
   const innerH = barH - 4;
 
-  if (isSteamMode && sprites.hasSprite('sprHealthBar')) {
+  const healthBarDef = sprites.getSprite('sprHealthBar');
+  const hasHealthBarSprite =
+    sprites.hasSprite('sprHealthBar') &&
+    healthBarDef !== undefined &&
+    healthBarDef.width >= 64 &&
+    healthBarDef.height >= 10;
+  if (hasHealthBarSprite) {
     sprites.draw(ctx, 'sprHealthBar', barX - 2, barY - 1, { frame: 0, pixelSnap: true });
     const sInnerX = barX + 1;
     const sInnerY = barY + 2;

@@ -1738,6 +1738,33 @@ function drawPixelPadlock(
   ctx.fillRect(x + 4, y + 5, 1, 2);
 }
 
+function formatKillerDisplayName(rawCause: string, rawKillerSprite: string, isSteam: boolean): string {
+  const cleaned = rawCause.replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+  if (cleaned && cleaned !== 'UNKNOWN' && cleaned !== 'WASTELAND') {
+    if (
+      cleaned === 'NUCLEAR THRONE' ||
+      cleaned === 'THE NUCLEAR THRONE' ||
+      cleaned === 'THE KRUNKED THRONE'
+    ) {
+      return isSteam ? 'THE THRONE' : 'THE KRUNKED THRONE';
+    }
+    return cleaned;
+  }
+  const spr = rawKillerSprite.trim();
+  if (spr.startsWith('spr') && spr.length > 3) {
+    const stripped = spr
+      .slice(3)
+      .replace(/(Idle|Walk|Hurt|Dead|Fire|Tell|Bullet\d*|Sleep)$/i, '')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .trim()
+      .toUpperCase();
+    if (stripped.length > 0 && !stripped.startsWith('MUTANT')) {
+      return stripped;
+    }
+  }
+  return 'THE WASTELAND';
+}
+
 function formatKeyCode(code: string): string {
   if (code.startsWith('Key')) return code.slice(3);
   if (code.startsWith('Digit')) return code.slice(5);
@@ -3242,7 +3269,12 @@ export class MenuSystem {
     const hovered = this.hoveredId === id || opts.focused;
 
     if (hovered) {
-      const hasSplat = this.isSteamMode && this.sprites.hasSprite('sprMainMenuSplat');
+      const menuSplatDef = this.sprites.getSprite('sprMainMenuSplat');
+      const hasSplat =
+        this.sprites.hasSprite('sprMainMenuSplat') &&
+        menuSplatDef !== undefined &&
+        menuSplatDef.width >= 48 &&
+        menuSplatDef.height >= 16;
       if (hasSplat) {
         // sprMainMenuSplat frame 3 (155x53, orig=(60,34)) -> center cleanly behind PLAY/OPTIONS
         this.sprites.draw(ctx, 'sprMainMenuSplat', cx - 14, iy + Math.floor(h * 0.5) + 3, {
@@ -4117,7 +4149,13 @@ export class MenuSystem {
     }
 
     // 4. Right-Side Mutant Details Ink-Splat Panel (borderless dark ink — ZERO yellow wireframe!)
-    if (this.isSteamMode && this.sprites.hasSprite('sprLoadoutSplat')) {
+    const loadoutSplatDef = this.sprites.getSprite('sprLoadoutSplat');
+    if (
+      this.sprites.hasSprite('sprLoadoutSplat') &&
+      loadoutSplatDef !== undefined &&
+      loadoutSplatDef.width >= 48 &&
+      loadoutSplatDef.height >= 16
+    ) {
       this.sprites.draw(ctx, 'sprLoadoutSplat', infoX + infoW + 4, infoY + infoH + 2, {
         frame: 3,
         alpha: 0.72,
@@ -4240,13 +4278,14 @@ export class MenuSystem {
     // 6. Uniform-Height Loadout Action Row: SKIN | CROWN | GOLD | GO! (exact same y and h!)
     const rowY = 164;
     const btnH = 18;
-    const gap = 4;
-    const skinW = isWide ? 62 : 52;
-    const crownW = isWide ? 124 : 104;
-    const goldW = isWide ? 112 : 68;
-    const goW = isWide ? 86 : 76;
+    const gap = isWide ? 4 : 3;
+    const skinW = isWide ? 72 : 62;
+    const crownW = isWide ? 118 : 100;
+    const goldW = isWide ? 108 : 66;
+    const goW = isWide ? 86 : 74;
     const barTotalW = skinW + crownW + goldW + goW + gap * 3;
     const barStartX = Math.round((width - barTotalW) * 0.5);
+    const skinLocked = bSkinAvailable && !bSkinUnlocked;
 
     const skinBtnLabel = !bSkinAvailable
       ? '@dSKIN: A'
@@ -4276,10 +4315,11 @@ export class MenuSystem {
         font: 'fntSmall',
         accent: bSkinUnlocked ? '#ffffff' : '#5a5468',
         focused: inActions && this.campfireActionIndex === 0,
+        labelOffsetX: skinLocked ? -6 : 0,
       },
     );
-    if (bSkinAvailable && !bSkinUnlocked) {
-      drawPixelPadlock(ctx, barStartX + skinW - 6, rowY + 9, '#b8a24a');
+    if (skinLocked) {
+      drawPixelPadlock(ctx, barStartX + skinW - (isWide ? 8 : 7), rowY + 9, '#b8a24a');
     }
 
     const crownX = barStartX + skinW + gap;
@@ -4309,6 +4349,7 @@ export class MenuSystem {
         font: 'fntSmall',
         accent: crownUnlocked ? '#c96bff' : '#5a5468',
         focused: inActions && this.campfireActionIndex === 1,
+        labelOffsetX: !crownUnlocked ? -5 : 0,
       },
     );
     if (!crownUnlocked) {
@@ -5800,18 +5841,22 @@ export class MenuSystem {
         outline: true,
       });
     } else {
-      // Game Over right ink-splats: `KILLED BY` + killer sprite + `00:13.33` (exact match to 03_portal_gen.png!)
-      drawInkSplatBanner(ctx, rightBadgeX, badgeY, 72, 14, 71);
-      this.fonts.draw(ctx, 'KILLED BY', rightBadgeX + 36, badgeY + 3, 'fntM1', {
+      // Game Over right ink-splats: `KILLED BY` + killer sprite + readable killer name + `MM:SS.cc` timer
+      const rightTopY = badgeY - 4;
+      const rightBadgeW = 72;
+      const rightBadgeCx = rightBadgeX + Math.floor(rightBadgeW * 0.5);
+      drawInkSplatBanner(ctx, rightBadgeX, rightTopY, rightBadgeW, 13, 71);
+      this.fonts.draw(ctx, 'KILLED BY', rightBadgeCx, rightTopY + 3, 'fntM1', {
         align: 'center',
         color: '#ffffff',
         outline: true,
       });
 
-      // Killer sprite (or resting mutant corpse fallback) sitting cleanly between KILLED BY and timer!
+      // Killer sprite (or resting mutant corpse fallback) backed by dark ink vignette so floor props never wash it out
       const rawCause = (simState?.player.lastDamageCause ?? '').trim().toUpperCase();
       const rawKiller = (simState?.player.lastKillerSprite ?? '').trim();
       const isUnknownCause = !rawCause || rawCause === 'WASTELAND' || rawCause === 'UNKNOWN';
+      const killerLabel = formatKillerDisplayName(rawCause, rawKiller, this.isSteamMode);
       const deadSpr =
         endSkin === 'b' && mutant.sprites.bDead && this.sprites.hasSprite(mutant.sprites.bDead)
           ? mutant.sprites.bDead
@@ -5822,28 +5867,50 @@ export class MenuSystem {
         rawKiller !== 'sprMutant10Idle' &&
         this.sprites.hasSprite(rawKiller);
 
-      // Bug #22a fix: shift killer box down 2px (badgeY + 17) so tall Throne killer sprite clears KILLED BY spikes!
-      const sprBoxX = rightBadgeX + 18;
-      const sprBoxY = badgeY + 17;
+      const sprBoxW = 36;
+      const sprBoxH = 24;
+      const sprBoxX = rightBadgeCx - Math.floor(sprBoxW * 0.5);
+      const sprBoxY = rightTopY + 16;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+      ctx.fillRect(sprBoxX - 4, sprBoxY - 1, sprBoxW + 8, sprBoxH + 2);
       let drewKiller = false;
       if (hasValidKiller) {
         const killerDef = this.sprites.getSprite(rawKiller);
         const killerFrame = resolveDisplaySpriteFrame(killerDef, rawKiller);
-        drewKiller = this.drawSpriteIntegerCentered(ctx, rawKiller, killerFrame, sprBoxX, sprBoxY, 36, 26);
+        drewKiller = this.drawSpriteIntegerCentered(ctx, rawKiller, killerFrame, sprBoxX, sprBoxY, sprBoxW, sprBoxH);
       }
       if (!drewKiller) {
         const deadDef = this.sprites.getSprite(deadSpr);
         const deadFrame = resolveDisplaySpriteFrame(deadDef, deadSpr);
-        drewKiller = this.drawSpriteIntegerCentered(ctx, deadSpr, deadFrame, sprBoxX, sprBoxY, 36, 26);
+        drewKiller = this.drawSpriteIntegerCentered(ctx, deadSpr, deadFrame, sprBoxX, sprBoxY, sprBoxW, sprBoxH);
       }
       if (!drewKiller) {
-        this.drawSpriteIntegerCentered(ctx, 'sprBanditIdle', 0, sprBoxX, sprBoxY, 36, 26);
+        this.drawSpriteIntegerCentered(ctx, 'sprBanditIdle', 0, sprBoxX, sprBoxY, sprBoxW, sprBoxH);
       }
 
-      // Lower-right ink splat: exact `MM:SS.cc` run timer!
-      const timeBadgeY = badgeY + 44;
-      drawInkSplatBanner(ctx, rightBadgeX, timeBadgeY, 72, 14, 97);
-      this.fonts.draw(ctx, timeStr, rightBadgeX + 36, timeBadgeY + 3, 'fntM1', {
+      // Human-readable killer name label cleanly centered beneath the sprite box
+      const nameBadgeY = sprBoxY + sprBoxH + 3;
+      const nameBadgeH = 12;
+      const measuredNameW = this.fonts.measure(killerLabel, 'fntSmall').width;
+      const maxNameBadgeW = Math.max(rightBadgeW, Math.min(132, width - (cx + 38) - 8));
+      const nameBadgeW = Math.max(rightBadgeW, Math.min(maxNameBadgeW, Math.ceil(measuredNameW) + 12));
+      const nameBadgeX = Math.max(
+        cx + 38,
+        Math.min(width - nameBadgeW - 8, rightBadgeCx - Math.floor(nameBadgeW * 0.5)),
+      );
+      drawInkSplatBanner(ctx, nameBadgeX, nameBadgeY, nameBadgeW, nameBadgeH, 83);
+      this.fonts.draw(ctx, killerLabel, nameBadgeX + Math.floor(nameBadgeW * 0.5), nameBadgeY + 6, 'fntSmall', {
+        align: 'center',
+        baseline: 'middle',
+        color: '#ffd27d',
+        outline: true,
+        maxWidth: nameBadgeW - 8,
+      });
+
+      // Lower-right ink splat: exact `MM:SS.cc` run timer separated cleanly from sprite box, name plate & bottom spikes
+      const timeBadgeY = nameBadgeY + nameBadgeH + 5;
+      drawInkSplatBanner(ctx, rightBadgeX, timeBadgeY, rightBadgeW, 14, 97);
+      this.fonts.draw(ctx, timeStr, rightBadgeCx, timeBadgeY + 3, 'fntM1', {
         align: 'center',
         color: '#ffffff',
         outline: true,

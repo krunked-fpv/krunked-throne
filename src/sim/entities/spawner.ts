@@ -267,6 +267,42 @@ export interface CreateEnemyOptions {
 
 const MIN_SPAWN_NO_LOS_DIST = 118;
 const MIN_SPAWN_WITH_LOS_DIST = 236;
+const OPENER_MIN_SPAWN_NO_LOS_DIST = 152;
+const OPENER_MIN_SPAWN_WITH_LOS_DIST = 280;
+const DEFAULT_MIN_SPAWN_BFS = 8;
+const OPENER_MIN_SPAWN_BFS = 12;
+
+function getSpawnSafetyThresholds(state: SimState): {
+  minNoLos: number;
+  minWithLos: number;
+  minBfs: number;
+} {
+  if (state.areaCode === '1-1' && getEffectiveLoop(state) === 0) {
+    return {
+      minNoLos: OPENER_MIN_SPAWN_NO_LOS_DIST,
+      minWithLos: OPENER_MIN_SPAWN_WITH_LOS_DIST,
+      minBfs: OPENER_MIN_SPAWN_BFS,
+    };
+  }
+  return {
+    minNoLos: MIN_SPAWN_NO_LOS_DIST,
+    minWithLos: MIN_SPAWN_WITH_LOS_DIST,
+    minBfs: DEFAULT_MIN_SPAWN_BFS,
+  };
+}
+
+function hasMinSpawnBfs(
+  map: WorldMap,
+  bfs: Int32Array | undefined,
+  x: number,
+  y: number,
+  minBfs: number,
+): boolean {
+  if (!bfs || minBfs <= 0) return true;
+  const { tx, ty } = worldToTile(x, y, map.tileSize || TILE_SIZE);
+  if (tx < 0 || ty < 0 || tx >= map.width || ty >= map.height) return false;
+  return bfs[ty * map.width + tx]! >= minBfs;
+}
 
 function clampToMapInterior(state: SimState, x: number, y: number): { x: number; y: number } {
   const ts = state.map.tileSize || TILE_SIZE;
@@ -371,6 +407,9 @@ export function findSafeFloorSpot(
   entityRadius: number = 7,
   avoidExistingMinDist: number = 14,
   requireNoSpawnLos: boolean = false,
+  minDistWithLos: number = MIN_SPAWN_WITH_LOS_DIST,
+  bfs?: Int32Array,
+  minBfs: number = 0,
 ): { x: number; y: number } {
   const map = state.map;
   const ts = map.tileSize || TILE_SIZE;
@@ -379,6 +418,7 @@ export function findSafeFloorSpot(
   const paddedDist = minDistFromPlayer + 4;
   const minDistSq = paddedDist * paddedDist;
   const strictMinDistSq = minDistFromPlayer * minDistFromPlayer;
+  const minWithLosSq = minDistWithLos * minDistWithLos;
   const existSq = avoidExistingMinDist * avoidExistingMinDist;
 
   // First pass: randomized rejection sampling on strictly walkable tiles with clearance
@@ -386,6 +426,7 @@ export function findSafeFloorSpot(
     const tx = rng.int(2, map.width - 3);
     const ty = rng.int(2, map.height - 3);
     if (!isWalkableTile(getTile(map, tx, ty))) continue;
+    if (bfs && minBfs > 0 && bfs[ty * map.width + tx]! < minBfs) continue;
 
     const pos = tileToWorldCenter(tx, ty, ts);
     const dx = pos.x - px;
@@ -395,7 +436,7 @@ export function findSafeFloorSpot(
 
     if (
       requireNoSpawnLos &&
-      dSq < MIN_SPAWN_WITH_LOS_DIST * MIN_SPAWN_WITH_LOS_DIST &&
+      dSq < minWithLosSq &&
       hasLineOfSight(map, px, py, pos.x, pos.y)
     ) {
       continue;
@@ -434,10 +475,14 @@ export function findSafeFloorSpot(
     const dep = moveCircleWithSlide(map, pos.x, pos.y, 0, 0, Math.min(entityRadius, 6));
     const depDx = dep.x - px;
     const depDy = dep.y - py;
-    if (!isWorldSolid(map, dep.x, dep.y) && depDx * depDx + depDy * depDy >= strictMinDistSq) {
+    if (
+      !isWorldSolid(map, dep.x, dep.y) &&
+      depDx * depDx + depDy * depDy >= strictMinDistSq &&
+      hasMinSpawnBfs(map, bfs, dep.x, dep.y, minBfs)
+    ) {
       if (
         !requireNoSpawnLos ||
-        depDx * depDx + depDy * depDy >= MIN_SPAWN_WITH_LOS_DIST * MIN_SPAWN_WITH_LOS_DIST ||
+        depDx * depDx + depDy * depDy >= minWithLosSq ||
         !hasLineOfSight(map, px, py, dep.x, dep.y)
       ) {
         return { x: dep.x, y: dep.y };
@@ -446,9 +491,10 @@ export function findSafeFloorSpot(
     return pos;
   }
 
-  // Deterministic scan fallback: prefer no-LOS safe tiles first, then any >= minDist, then farthest
+  // Deterministic scan fallback: prefer no-LOS + BFS-safe tiles first, then no-LOS, then any >= minDist, then farthest
   let bestFar: { x: number; y: number } | null = null;
   let bestFarDistSq = -1;
+  const bfsNoLosCandidates: Array<{ x: number; y: number }> = [];
   const noLosCandidates: Array<{ x: number; y: number }> = [];
   const candidates: Array<{ x: number; y: number }> = [];
 
@@ -465,18 +511,26 @@ export function findSafeFloorSpot(
       }
       if (dSq >= minDistSq) {
         candidates.push(pos);
-        if (
-          requireNoSpawnLos &&
-          (dSq >= MIN_SPAWN_WITH_LOS_DIST * MIN_SPAWN_WITH_LOS_DIST ||
-            !hasLineOfSight(map, px, py, pos.x, pos.y))
-        ) {
+        const passesLos =
+          !requireNoSpawnLos ||
+          dSq >= minWithLosSq ||
+          !hasLineOfSight(map, px, py, pos.x, pos.y);
+        if (passesLos) {
           noLosCandidates.push(pos);
+          if (!bfs || minBfs <= 0 || bfs[ty * map.width + tx]! >= minBfs) {
+            bfsNoLosCandidates.push(pos);
+          }
         }
       }
     }
   }
 
-  const chosenList = noLosCandidates.length > 0 ? noLosCandidates : candidates;
+  const chosenList =
+    bfsNoLosCandidates.length > 0
+      ? bfsNoLosCandidates
+      : noLosCandidates.length > 0
+        ? noLosCandidates
+        : candidates;
   if (chosenList.length > 0) {
     const picked = rng.pick(chosenList);
     const dep = moveCircleWithSlide(map, picked.x, picked.y, 0, 0, Math.min(entityRadius, 6));
@@ -1119,7 +1173,27 @@ function findWallAdjacentFireTrapSpot(
       }
     }
   }
-  return null;
+  // Deterministic scan fallback so Scrapyard maps reliably receive their intended wall-adjacent fire traps
+  const candidates: Array<{ x: number; y: number; angle: number }> = [];
+  for (let ty = 3; ty < map.height - 3; ty++) {
+    for (let tx = 3; tx < map.width - 3; tx++) {
+      if (!isWalkableTile(getTile(map, tx, ty))) continue;
+      const pos = tileToWorldCenter(tx, ty, ts);
+      if (!isPropSpotClear(state, pos.x, pos.y, 44, 'fire_trap')) continue;
+      if (Math.hypot(pos.x - state.player.x, pos.y - state.player.y) < 96) continue;
+      for (let d = 0; d < dirs.length; d++) {
+        const dir = dirs[d]!;
+        const backSolid = !isWalkableTile(getTile(map, tx - dir.dx, ty - dir.dy));
+        const front1 = isWalkableTile(getTile(map, tx + dir.dx, ty + dir.dy));
+        const front2 = isWalkableTile(getTile(map, tx + dir.dx * 2, ty + dir.dy * 2));
+        if (backSolid && front1 && front2) {
+          candidates.push({ x: pos.x, y: pos.y, angle: dir.ang });
+          break;
+        }
+      }
+    }
+  }
+  return candidates.length > 0 ? rng.pick(candidates) : null;
 }
 
 function addFloorWeaponPickup(
@@ -1994,7 +2068,9 @@ function pickBiomeSquadTemplates(state: SimState): string[][] {
         ['bandit', 'bandit', 'bandit'],
         ['bandit', 'bandit'],
         ['maggot_nest', 'maggot', 'maggot', 'maggot'],
-        ['scorpion', 'bandit', 'bandit'],
+        code === '1-1' && effLoop === 0
+          ? ['scorpion', 'bandit']
+          : ['scorpion', 'bandit', 'bandit'],
         ['bandit', 'maggot', 'maggot'],
       ];
       if (code !== '1-1' || effLoop > 0) {
@@ -2123,15 +2199,28 @@ function pickEncounterAnchors(
   state: SimState,
   desiredCount: number,
   rng: SeededRng,
+  bfs: Int32Array,
 ): Array<{ x: number; y: number; bfsDist: number }> {
   const map = state.map;
   const ts = map.tileSize || TILE_SIZE;
-  const bfs = computeSpawnBfs(map);
+  const { minNoLos, minWithLos, minBfs } = getSpawnSafetyThresholds(state);
+  const isOpener = state.areaCode === '1-1' && getEffectiveLoop(state) === 0;
   const anchors: Array<{ x: number; y: number; bfsDist: number }> = [];
   const minAnchorSepSq = 68 * 68;
+  const relaxedAnchorSepSq = 52 * 52;
+  const nearMaxBfs = isOpener ? 17 : 17;
+  let nearCount = 0;
 
-  const tryAddAnchor = (x: number, y: number, bfsDist: number): boolean => {
-    if (!isSpotSafeFromSpawn(state, x, y, MIN_SPAWN_NO_LOS_DIST, MIN_SPAWN_WITH_LOS_DIST)) {
+  const tryAddAnchor = (
+    x: number,
+    y: number,
+    bfsDist: number,
+    sepSq: number = minAnchorSepSq,
+    allowExtraNear: boolean = true,
+  ): boolean => {
+    if (bfsDist < minBfs) return false;
+    if (!allowExtraNear && bfsDist <= nearMaxBfs && nearCount >= 1) return false;
+    if (!isSpotSafeFromSpawn(state, x, y, minNoLos, minWithLos)) {
       return false;
     }
     if (isCircleOverlappingSolid(map, x, y, 7)) return false;
@@ -2139,9 +2228,10 @@ function pickEncounterAnchors(
       const a = anchors[i]!;
       const dx = x - a.x;
       const dy = y - a.y;
-      if (dx * dx + dy * dy < minAnchorSepSq) return false;
+      if (dx * dx + dy * dy < sepSq) return false;
     }
     anchors.push({ x, y, bfsDist });
+    if (bfsDist <= nearMaxBfs) nearCount += 1;
     return true;
   };
 
@@ -2158,8 +2248,8 @@ function pickEncounterAnchors(
     }
     const { tx, ty } = worldToTile(prop.x, prop.y, ts);
     const d = tx >= 0 && ty >= 0 && tx < map.width && ty < map.height ? bfs[ty * map.width + tx]! : -1;
-    if (d >= 8) {
-      tryAddAnchor(prop.x, prop.y, d);
+    if (d >= minBfs) {
+      tryAddAnchor(prop.x, prop.y, d, minAnchorSepSq, !isOpener);
     }
   }
 
@@ -2170,14 +2260,14 @@ function pickEncounterAnchors(
   for (let ty = 3; ty < map.height - 3; ty++) {
     for (let tx = 3; tx < map.width - 3; tx++) {
       const d = bfs[ty * map.width + tx]!;
-      if (d < 8) continue;
+      if (d < minBfs) continue;
       if (!isWalkableTile(getTile(map, tx, ty))) continue;
       const pos = tileToWorldCenter(tx, ty, ts);
-      if (!isSpotSafeFromSpawn(state, pos.x, pos.y, MIN_SPAWN_NO_LOS_DIST, MIN_SPAWN_WITH_LOS_DIST)) {
+      if (!isSpotSafeFromSpawn(state, pos.x, pos.y, minNoLos, minWithLos)) {
         continue;
       }
       if (isCircleOverlappingSolid(map, pos.x, pos.y, 7)) continue;
-      if (d <= 17) {
+      if (d <= nearMaxBfs) {
         nearMid.push({ x: pos.x, y: pos.y, d });
       } else {
         deep.push({ x: pos.x, y: pos.y, d });
@@ -2185,30 +2275,50 @@ function pickEncounterAnchors(
     }
   }
 
-  // Pick 1..2 near-mid anchors so action ignites cleanly right past the first canyon bend
+  // Pick 1 near-mid anchor on 1-1 (up to 2 elsewhere) so the opening bend stays brisk, never crowded
   if (nearMid.length > 0 && anchors.length < desiredCount) {
-    const nearTarget = Math.min(desiredCount, anchors.length + 2);
+    const nearTarget = isOpener
+      ? Math.min(desiredCount, anchors.length + Math.max(0, 1 - nearCount))
+      : Math.min(desiredCount, anchors.length + 2);
     for (let tries = 0; tries < 40 && anchors.length < nearTarget; tries++) {
       const c = rng.pick(nearMid);
-      tryAddAnchor(c.x, c.y, c.d);
+      tryAddAnchor(c.x, c.y, c.d, minAnchorSepSq, !isOpener);
     }
   }
 
-  // Fill remaining anchors across deep pockets (then nearMid if map is compact)
+  // Fill remaining anchors across deep pockets (relax separation slightly on compact 1-1 layouts before doubling near-mid)
   const combined = deep.length > 0 ? deep : nearMid;
   for (let tries = 0; tries < 100 && anchors.length < desiredCount && combined.length > 0; tries++) {
     const c = rng.pick(combined);
     tryAddAnchor(c.x, c.y, c.d);
   }
+  if (isOpener && anchors.length < desiredCount && deep.length > 0) {
+    for (let tries = 0; tries < 80 && anchors.length < desiredCount; tries++) {
+      const c = rng.pick(deep);
+      tryAddAnchor(c.x, c.y, c.d, relaxedAnchorSepSq);
+    }
+  }
   for (let tries = 0; tries < 60 && anchors.length < desiredCount && nearMid.length > 0; tries++) {
     const c = rng.pick(nearMid);
-    tryAddAnchor(c.x, c.y, c.d);
+    tryAddAnchor(c.x, c.y, c.d, isOpener ? relaxedAnchorSepSq : minAnchorSepSq);
   }
 
   // Fallback if map is tiny (e.g., Vault / Pizza Sewers)
   while (anchors.length < Math.max(1, Math.min(2, desiredCount))) {
-    const spot = findSafeFloorSpot(state, rng, 108, 8, 16, true);
-    anchors.push({ x: spot.x, y: spot.y, bfsDist: 12 });
+    const spot = findSafeFloorSpot(
+      state,
+      rng,
+      Math.max(108, minNoLos),
+      8,
+      16,
+      true,
+      minWithLos,
+      bfs,
+      minBfs,
+    );
+    const { tx, ty } = worldToTile(spot.x, spot.y, ts);
+    const d = tx >= 0 && ty >= 0 && tx < map.width && ty < map.height ? Math.max(minBfs, bfs[ty * map.width + tx]!) : minBfs;
+    anchors.push({ x: spot.x, y: spot.y, bfsDist: d });
   }
 
   return anchors;
@@ -2220,14 +2330,19 @@ function findSquadMemberSpot(
   anchorY: number,
   radius: number,
   rng: SeededRng,
+  bfs?: Int32Array,
 ): { x: number; y: number } {
+  const { minNoLos, minWithLos, minBfs } = getSpawnSafetyThresholds(state);
   for (let attempt = 0; attempt < 28; attempt++) {
     const ang = rng.range(0, Math.PI * 2);
     const r = rng.range(16, 38);
     const cx = anchorX + Math.cos(ang) * r;
     const cy = anchorY + Math.sin(ang) * r;
     const safe = ensureSafeEntityPosition(state, cx, cy, radius, false);
-    if (!isSpotSafeFromSpawn(state, safe.x, safe.y, MIN_SPAWN_NO_LOS_DIST, MIN_SPAWN_WITH_LOS_DIST)) {
+    if (!isSpotSafeFromSpawn(state, safe.x, safe.y, minNoLos, minWithLos)) {
+      continue;
+    }
+    if (!hasMinSpawnBfs(state.map, bfs, safe.x, safe.y, minBfs)) {
       continue;
     }
     let overlap = false;
@@ -2255,7 +2370,7 @@ function findSquadMemberSpot(
     }
     if (!overlap) return safe;
   }
-  return findSafeFloorSpot(state, rng, MIN_SPAWN_NO_LOS_DIST, radius, 16, true);
+  return findSafeFloorSpot(state, rng, minNoLos, radius, 16, true, minWithLos, bfs, minBfs);
 }
 
 function pickWeightedEnemy(
@@ -2434,12 +2549,17 @@ export function populateAreaEntities(state: SimState, rng: SeededRng): void {
       if (state.crown === 'luck') budget = Math.round(budget * 0.85);
     }
 
+    const isOpener = state.areaCode === '1-1' && effLoop === 0;
+    const spawnBfs = computeSpawnBfs(state.map);
+    const { minNoLos, minWithLos, minBfs } = getSpawnSafetyThresholds(state);
     const desiredAnchors =
       budget > 0 && pool.length > 0 && state.areaCode !== '2-?'
-        ? Math.max(3, Math.min(8, Math.round(budget / 8)))
+        ? isOpener
+          ? Math.max(5, Math.min(8, Math.round(budget / 5)))
+          : Math.max(3, Math.min(8, Math.round(budget / 8)))
         : 0;
     const anchors =
-      desiredAnchors > 0 ? pickEncounterAnchors(state, desiredAnchors, rng) : [];
+      desiredAnchors > 0 ? pickEncounterAnchors(state, desiredAnchors, rng, spawnBfs) : [];
 
     // 2. Biome props, explosive barrels/cars near encounter pockets & fixed setpieces
     spawnBiomeProps(state, rng, anchors);
@@ -2453,13 +2573,24 @@ export function populateAreaEntities(state: SimState, rng: SeededRng): void {
       const pizzaAnchor = findSafeFloorSpot(state, rng, 112, 12, 24, false);
       createEnemyEntity(state, 'big_rat', pizzaAnchor.x, pizzaAnchor.y, rng);
       for (let t = 0; t < 4; t++) {
-        const spot = findSquadMemberSpot(state, pizzaAnchor.x, pizzaAnchor.y, 9, rng);
+        const spot = findSquadMemberSpot(state, pizzaAnchor.x, pizzaAnchor.y, 9, rng, spawnBfs);
         createEnemyEntity(state, 'turtle', spot.x, spot.y, rng);
       }
     } else if (budget > 0 && pool.length > 0) {
       const maxEnemiesCap = Math.min(76, 26 + effLoop * 14 + (state.crown === 'blood' ? 12 : 0));
       const templates = pickBiomeSquadTemplates(state);
       const allowedIds = new Set<string>(pool.map((p) => p.def.id));
+      const anchorCounts = new Array<number>(anchors.length).fill(0);
+      const maxPass1PerAnchor = isOpener ? 3 : 99;
+      let scorpionCount = 0;
+      const canPlaceScorpionAt = (
+        anchor: { x: number; y: number; bfsDist: number } | null,
+      ): boolean =>
+        !isOpener ||
+        (scorpionCount < 1 &&
+          anchor !== null &&
+          anchor.bfsDist >= 17 &&
+          Math.hypot(anchor.x - state.player.x, anchor.y - state.player.y) >= 200);
       let remaining = budget;
 
       // First pass: stamp 1 cohesive biome squad at each encounter anchor
@@ -2469,29 +2600,62 @@ export function populateAreaEntities(state: SimState, rng: SeededRng): void {
         const squadIds = rawTemplate.filter((id) => allowedIds.has(id) && Boolean(ENEMIES[id]));
         if (squadIds.length === 0) continue;
 
-        for (let m = 0; m < squadIds.length && remaining >= 1 && state.enemies.length < maxEnemiesCap; m++) {
-          const def = ENEMIES[squadIds[m]!]!;
+        for (
+          let m = 0;
+          m < squadIds.length &&
+          anchorCounts[aIdx]! < maxPass1PerAnchor &&
+          remaining >= 1 &&
+          state.enemies.length < maxEnemiesCap;
+          m++
+        ) {
+          let def = ENEMIES[squadIds[m]!]!;
+          if (def.id === 'scorpion' && !canPlaceScorpionAt(anchor) && ENEMIES.bandit) {
+            def = ENEMIES.bandit;
+          }
           const cost = getEnemyCost(def);
           if (m > 0 && cost > remaining + 1) continue;
-          const spot = findSquadMemberSpot(state, anchor.x, anchor.y, def.radius, rng);
+          const spot = findSquadMemberSpot(state, anchor.x, anchor.y, def.radius, rng, spawnBfs);
           createEnemyEntity(state, def.id, spot.x, spot.y, rng);
+          anchorCounts[aIdx] = anchorCounts[aIdx]! + 1;
+          if (def.id === 'scorpion') scorpionCount += 1;
           remaining -= cost;
         }
       }
 
-      // Second pass: spend any leftover budget reinforcing existing encounter anchors (keeping pack cohesion)
+      // Second pass: spend any leftover budget reinforcing existing encounter anchors (evenly balanced on 1-1)
       let guard = 0;
       while (remaining >= 2 && state.enemies.length < maxEnemiesCap && guard < 80) {
         guard += 1;
-        const chosen = pickWeightedEnemy(pool, rng);
+        let anchorIdx = -1;
+        if (anchors.length > 0) {
+          if (isOpener) {
+            let minCount = Infinity;
+            for (let i = 0; i < anchorCounts.length; i++) {
+              if (anchorCounts[i]! < minCount) minCount = anchorCounts[i]!;
+            }
+            const lightest: number[] = [];
+            for (let i = 0; i < anchorCounts.length; i++) {
+              if (anchorCounts[i]! <= minCount) lightest.push(i);
+            }
+            anchorIdx = rng.pick(lightest);
+          } else {
+            anchorIdx = rng.int(0, anchors.length - 1);
+          }
+        }
+        const anchor = anchorIdx >= 0 ? anchors[anchorIdx]! : null;
+        let chosen = pickWeightedEnemy(pool, rng);
+        if (chosen.id === 'scorpion' && !canPlaceScorpionAt(anchor) && ENEMIES.bandit) {
+          chosen = ENEMIES.bandit;
+        }
         const cost = getEnemyCost(chosen);
         if (cost > remaining && remaining >= 2 && guard < 30) continue;
 
-        const anchor = anchors.length > 0 ? rng.pick(anchors) : null;
         const spot = anchor
-          ? findSquadMemberSpot(state, anchor.x, anchor.y, chosen.radius, rng)
-          : findSafeFloorSpot(state, rng, MIN_SPAWN_NO_LOS_DIST, chosen.radius, 16, true);
+          ? findSquadMemberSpot(state, anchor.x, anchor.y, chosen.radius, rng, spawnBfs)
+          : findSafeFloorSpot(state, rng, minNoLos, chosen.radius, 16, true, minWithLos, spawnBfs, minBfs);
         createEnemyEntity(state, chosen.id, spot.x, spot.y, rng);
+        if (anchorIdx >= 0) anchorCounts[anchorIdx] = anchorCounts[anchorIdx]! + 1;
+        if (chosen.id === 'scorpion') scorpionCount += 1;
         remaining -= cost;
       }
 
@@ -2511,7 +2675,8 @@ export function populateAreaEntities(state: SimState, rng: SeededRng): void {
     if (
       !isEarlyDesert &&
       !isFixedNoGenericChestArea &&
-      state.areaCode !== '2-?'
+      state.areaCode !== '2-?' &&
+      !(state.biome === 'hq' && effLoop >= 3)
     ) {
       const mimicChance = effLoop > 0 ? 0.35 : 0.18;
       if (rng.chance(mimicChance)) {

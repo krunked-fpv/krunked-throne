@@ -45,7 +45,7 @@ export const AREAS: Record<AreaCode, AreaDef> = {
     musicTrack: 'mus/1',
     musicTrackB: 'mus/1b',
     ambienceTrack: 'amb/1',
-    targetFloors: 235,
+    targetFloors: 265,
     walkerCount: 2,
     enemyBudgetBase: 26,
     weaponTierBase: 0,

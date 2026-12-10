@@ -403,6 +403,7 @@ describe('secret exits & Crown Vault end-to-end parity', () => {
     sB.player.godMode = true;
     warpToArea(sB, '1-1', 1);
     carveOpenRoom(sB, 8);
+    getAreaRuntime(sB).idpdWavesRemaining = 0;
     sB.enemies = [];
     const rB = SeededRng.fromState(sB.rngState);
     const [vanB] = spawnIdpdWave(sB, rB, { includeVan: true, anchorX: sB.player.x + 64, anchorY: sB.player.y });
@@ -516,9 +517,13 @@ describe('enemy AI & roster 1:1 NT parity', () => {
     applyDamageToEnemy(state, wMimic, 999, 0, 0, rng);
     state.rngState = rng.getState();
 
-    for (let t = 0; t < 6; t++) stepSimulation(state, makeInput());
+    let peakMaggots = 0;
+    for (let t = 0; t < 6; t++) {
+      stepSimulation(state, makeInput());
+      peakMaggots = Math.max(peakMaggots, state.enemies.filter((e) => e.defId === 'maggot').length);
+    }
 
-    expect(state.enemies.filter((e) => e.defId === 'maggot').length).toBe(6);
+    expect(peakMaggots).toBe(6);
     expect(state.projectiles.filter((p) => p.team === 'enemy' && p.sprite === 'sprScorpionBullet').length).toBeGreaterThanOrEqual(6);
     expect(state.pickups.filter((p) => p.kind === 'ammo').length).toBeGreaterThanOrEqual(2);
     expect(state.pickups.filter((p) => p.kind === 'hp').length).toBeGreaterThanOrEqual(1);

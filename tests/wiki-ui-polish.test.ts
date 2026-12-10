@@ -773,10 +773,14 @@ describe('Wave 2B Wiki UI, Campfire, Options & HUD Polish', () => {
       timeSec: 4,
       returnScreenFromOptions: 'title',
     });
-    // Timer badge text sits at timeBadgeY + 3 = (86 + 44) + 3 = 133 (was 131 before Bug #22a fix)
+    // Wave 1A: Killer name label renders cleanly between KILLED BY (y=85) and the timer badge (y=145)
+    const killerNameCall = fontSpy.mock.calls.find((c) => String(c[1]) === 'THE THRONE');
+    expect(killerNameCall).toBeDefined();
+    expect(Number(killerNameCall![3])).toBeGreaterThan(120);
     const timerCall = fontSpy.mock.calls.find((c) => String(c[1]) === '00:00.00');
     expect(timerCall).toBeDefined();
-    expect(Number(timerCall![3])).toBe(133);
+    expect(Number(timerCall![3])).toBe(145);
+    expect(Number(timerCall![3])).toBeGreaterThan(Number(killerNameCall![3]) + 8);
   });
 
   it('evaluateRunUnlocks handles all 12 B-skins, Skeleton, Frog, Hard Mode, Crowns & Proto Chest sync', () => {

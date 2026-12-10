@@ -74,25 +74,25 @@ export function getDefaultAreaGenParams(
       base = {
         width: 54,
         height: 54,
-        targetFloors: 235,
+        targetFloors: 265,
         walkerCount: 2,
         darkness: 0,
         turnChance: 0.28,
         reverseChance: 0.04,
-        stamp2Chance: 0.62,
-        stamp3Chance: 0.14,
-        stamp4Chance: 0.01,
+        stamp2Chance: 0.42,
+        stamp3Chance: 0.34,
+        stamp4Chance: 0.02,
         spawnChance: 0.09,
         despawnChance: 0.04,
         carpetChance: 0,
         minRunLen: 4,
         maxRunLen: 7,
-        corridorWidth: 2,
-        roomChance: 0.36,
+        corridorWidth: 3,
+        roomChance: 0.4,
         roomMinSize: 4,
         roomMaxSize: 5,
-        alcoveChance: 0.28,
-        pillarChance: 0.82,
+        alcoveChance: 0.26,
+        pillarChance: 0.78,
         roundedRooms: true,
       };
       break;
@@ -1201,10 +1201,13 @@ function runDrunkenWalkers(
     exitDir = 0;
   }
 
-  // Build sanctuary wall shield around the 3x3 spawn cove so walkers never chew away its cover walls
+  // Build sanctuary wall shield around the spawn cove so walkers never chew away its cover walls
+  const isOpener = map.areaCode === '1-1';
+  const shieldRad = isOpener ? 4 : 3;
+  const throatWidth = isOpener ? 3 : 2;
   const protectedMask = new Uint8Array(map.width * map.height);
-  for (let dy = -3; dy <= 3; dy++) {
-    for (let dx = -3; dx <= 3; dx++) {
+  for (let dy = -shieldRad; dy <= shieldRad; dy++) {
+    for (let dx = -shieldRad; dx <= shieldRad; dx++) {
       const tx = spawnTx + dx;
       const ty = spawnTy + dy;
       if (tx >= 0 && ty >= 0 && tx < map.width && ty < map.height) {
@@ -1213,24 +1216,38 @@ function runDrunkenWalkers(
     }
   }
 
-  // Carve the 3x3 spawn cove itself (unshielded on exit throat)
+  // Carve the sheltered 3x3 spawn cove (preserves solid rear/flank cover walls right behind spawn)
   carveRectSafe(map, spawnTx - 1, spawnTy - 1, spawnTx + 1, spawnTy + 1, TileType.Floor);
 
-  // 2. Carve short 2-tile-wide entrance throat + 90-degree dogleg bend (guarantees zero tick-0 cross-map LOS!)
+  // 2. Carve entrance throat + 90-degree dogleg bend (guarantees zero tick-0 cross-map LOS!)
+  // On 1-1, widen the throat, vestibule & bend to 3+ tiles (48px+) so the exit is never a tight 2-tile death funnel.
   const bendDir = (exitDir + (rng.chance(0.5) ? 1 : 3)) & 3;
   let headX = spawnTx;
   let headY = spawnTy;
 
-  // Step 3 tiles along exitDir out of the 3x3 cove
-  for (let s = 1; s <= 3; s++) {
+  const exitSteps = isOpener ? 4 : 3;
+  for (let s = 1; s <= exitSteps; s++) {
     headX = Math.max(minBound, Math.min(maxBoundX, spawnTx + DIR_X[exitDir]! * s));
     headY = Math.max(minBound, Math.min(maxBoundY, spawnTy + DIR_Y[exitDir]! * s));
-    carveStampSafe(map, headX, headY, 2, TileType.Floor);
+    carveStampSafe(map, headX, headY, throatWidth, TileType.Floor);
+  }
+  if (isOpener) {
+    // Flare the outer vestibule cheek away from the inner bend corner so the player gets a 4-tile-wide sidestep pocket past the rock shoulder
+    const antiBend = (bendDir + 2) & 3;
+    carveStampSafe(
+      map,
+      headX + DIR_X[antiBend]!,
+      headY + DIR_Y[antiBend]!,
+      3,
+      TileType.Floor,
+    );
   }
 
-  // Protect a 2-tile-thick rock shoulder directly ahead of the throat so walkers never erode it into a long straight sightline
-  for (let ahead = 1; ahead <= 2; ahead++) {
-    for (let perp = -1; perp <= 1; perp++) {
+  // Protect a solid rock shoulder directly ahead of the throat so walkers never erode it into a long straight sightline
+  const shoulderDepth = isOpener ? 3 : 2;
+  const shoulderHalfSpan = isOpener ? 2 : 1;
+  for (let ahead = 1; ahead <= shoulderDepth; ahead++) {
+    for (let perp = -shoulderHalfSpan; perp <= shoulderHalfSpan; perp++) {
       const sx = headX + DIR_X[exitDir]! * (ahead + 1) + DIR_X[bendDir]! * perp;
       const sy = headY + DIR_Y[exitDir]! * (ahead + 1) + DIR_Y[bendDir]! * perp;
       if (sx >= 0 && sy >= 0 && sx < map.width && sy < map.height && !isWalkableTile(getTile(map, sx, sy))) {
@@ -1239,28 +1256,29 @@ function runDrunkenWalkers(
     }
   }
 
-  // Turn 90 degrees for 4 tiles around the rock shoulder
-  const bendSteps = 4;
+  // Turn 90 degrees around the rock shoulder
+  const bendSteps = isOpener ? 5 : 4;
   for (let s = 1; s <= bendSteps; s++) {
     headX = Math.max(minBound, Math.min(maxBoundX, headX + DIR_X[bendDir]!));
     headY = Math.max(minBound, Math.min(maxBoundY, headY + DIR_Y[bendDir]!));
-    carveStampSafe(map, headX, headY, 2, TileType.Floor);
+    carveStampSafe(map, headX, headY, throatWidth, TileType.Floor);
   }
 
   // Advance 3 more tiles forward into the first encounter clearing (cleanly around the bend!)
   for (let s = 0; s < 3; s++) {
     headX = Math.max(minBound, Math.min(maxBoundX, headX + DIR_X[exitDir]!));
     headY = Math.max(minBound, Math.min(maxBoundY, headY + DIR_Y[exitDir]!));
-    carveStampSafe(map, headX, headY, 2, TileType.Floor);
+    carveStampSafe(map, headX, headY, throatWidth, TileType.Floor);
   }
 
   // Carve first encounter pocket just beyond the dogleg bend
+  const firstRoomSize = isOpener ? Math.max(5, profile.roomMinSize) : profile.roomMinSize;
   carveRoomPocket(
     map,
     headX,
     headY,
-    profile.roomMinSize,
-    profile.roomMinSize,
+    firstRoomSize,
+    firstRoomSize,
     Boolean(profile.roundedRooms),
     profile.carpetChance,
     rng,

@@ -156,6 +156,68 @@ function isWalkable(tile: number): boolean {
   return tile === TileType.Floor || tile === TileType.FloorCracked || tile === TileType.Carpet;
 }
 
+/**
+ * Clips a Canvas 2D context strictly to walkable floor tiles intersecting a world-space rect.
+ * Returns `false` if zero walkable tiles overlap so callers can skip drawing completely.
+ * Fast-paths without modifying the clip stack when all intersecting tiles are walkable.
+ */
+export function clipCtxToWalkableTiles(
+  ctx: FloorCtx,
+  tiles: Uint8Array | null,
+  mapWidth: number,
+  mapHeight: number,
+  tileSize: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  if (!tiles || mapWidth <= 0 || mapHeight <= 0 || tileSize <= 0) return true;
+  const rawTx0 = Math.floor(minX / tileSize);
+  const rawTy0 = Math.floor(minY / tileSize);
+  const rawTx1 = Math.floor(maxX / tileSize);
+  const rawTy1 = Math.floor(maxY / tileSize);
+  const tx0 = Math.max(0, rawTx0);
+  const ty0 = Math.max(0, rawTy0);
+  const tx1 = Math.min(mapWidth - 1, rawTx1);
+  const ty1 = Math.min(mapHeight - 1, rawTy1);
+  if (tx0 > tx1 || ty0 > ty1) return false;
+
+  let walkable = 0;
+  let blocked = rawTx0 < 0 || rawTy0 < 0 || rawTx1 >= mapWidth || rawTy1 >= mapHeight ? 1 : 0;
+  for (let ty = ty0; ty <= ty1; ty++) {
+    const row = ty * mapWidth;
+    for (let tx = tx0; tx <= tx1; tx++) {
+      if (isWalkable(tiles[row + tx]!)) {
+        walkable += 1;
+      } else {
+        blocked += 1;
+      }
+    }
+  }
+  if (walkable === 0) return false;
+  if (blocked === 0) return true;
+
+  if (
+    typeof ctx.beginPath === 'function' &&
+    typeof ctx.rect === 'function' &&
+    typeof ctx.clip === 'function'
+  ) {
+    ctx.beginPath();
+    for (let ty = ty0; ty <= ty1; ty++) {
+      const row = ty * mapWidth;
+      const py = ty * tileSize;
+      for (let tx = tx0; tx <= tx1; tx++) {
+        if (isWalkable(tiles[row + tx]!)) {
+          ctx.rect(tx * tileSize, py, tileSize, tileSize);
+        }
+      }
+    }
+    ctx.clip();
+  }
+  return true;
+}
+
 function tileHash(tx: number, ty: number, salt: number = 0): number {
   let h = Math.imul(tx + 37, 374761393) ^ Math.imul(ty + 91, 668265263) ^ Math.imul(salt + 17, 2246822519);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -689,9 +751,88 @@ export class FloorBuffer {
     }
   }
 
+  private estimateDecalBounds(
+    decal: FloorDecal,
+    x: number,
+    y: number,
+    scale: number,
+  ): { minX: number; minY: number; maxX: number; maxY: number } {
+    let sprName: string | undefined;
+    let sprScale = 1;
+    let rotated = false;
+    if (
+      decal.sprite &&
+      decal.kind !== 'corpse' &&
+      decal.kind !== 'scorch' &&
+      decal.kind !== 'casing' &&
+      this.sprites.hasSprite(decal.sprite)
+    ) {
+      sprName = decal.sprite;
+    } else if (decal.kind === 'corpse' && decal.sprite && this.sprites.hasSprite(decal.sprite)) {
+      sprName = decal.sprite;
+      sprScale = scale;
+    } else if (decal.kind === 'scorch') {
+      const cand = decal.sprite ?? (scale >= 1.2 ? 'sprScorch' : 'sprScorchmark');
+      if (this.sprites.hasSprite(cand)) {
+        sprName = cand;
+      }
+    } else if (decal.kind === 'casing' && decal.sprite && this.sprites.hasSprite(decal.sprite)) {
+      sprName = decal.sprite;
+      rotated = true;
+    }
+
+    if (sprName) {
+      const def = this.sprites.getSprite(sprName);
+      if (def) {
+        if (rotated) {
+          const rad = Math.ceil(Math.hypot(def.width, def.height) * sprScale) + 2;
+          return { minX: x - rad, minY: y - rad, maxX: x + rad, maxY: y + rad };
+        }
+        const left = decal.facing === -1 ? def.width - def.originX : def.originX;
+        const right = def.width - left;
+        const top = def.originY;
+        const bottom = def.height - top;
+        return {
+          minX: x - Math.ceil(left * sprScale) - 1,
+          minY: y - Math.ceil(top * sprScale) - 1,
+          maxX: x + Math.ceil(right * sprScale) + 1,
+          maxY: y + Math.ceil(bottom * sprScale) + 1,
+        };
+      }
+    }
+
+    switch (decal.kind) {
+      case 'corpse':
+        return { minX: x - 7, minY: y - 4, maxX: x + 7, maxY: y + 4 };
+      case 'scorch': {
+        const r = Math.max(4, Math.round(9 * scale)) + 2;
+        return { minX: x - r, minY: y - r, maxX: x + r, maxY: y + r };
+      }
+      case 'blood': {
+        const r = Math.max(2, Math.round(3.2 * scale)) + 13;
+        return { minX: x - r, minY: y - r, maxX: x + r, maxY: y + r };
+      }
+      case 'acid': {
+        const rx = Math.max(3, Math.round(5 * scale)) + 2;
+        const ry = Math.max(2, Math.round(3.2 * scale)) + 3;
+        return { minX: x - rx, minY: y - ry, maxX: x + rx, maxY: y + ry };
+      }
+      case 'rubble': {
+        const s = Math.max(2, Math.round(3 * scale)) + 2;
+        return { minX: x - s, minY: y - s, maxX: x + s, maxY: y + s };
+      }
+      case 'casing':
+        return { minX: x - 5, minY: y - 5, maxX: x + 5, maxY: y + 5 };
+      case 'footstep':
+      default:
+        return { minX: x - 2, minY: y - 2, maxX: x + 3, maxY: y + 2 };
+    }
+  }
+
   /**
    * Permanently bakes a battle decal (blood, scorch, rubble, acid, settled corpse, casing)
-   * into the level's persistent 1x offscreen floor canvas on integer pixel coordinates.
+   * into the level's persistent 1x offscreen floor canvas on integer pixel coordinates,
+   * strictly clipped to walkable floor tiles so decals never bleed onto wall roofs.
    */
   bakeDecal(decal: FloorDecal): void {
     this.bakedDecalCount += 1;
@@ -701,6 +842,38 @@ export class FloorBuffer {
     const x = Math.round(decal.x);
     const y = Math.round(decal.y);
     const scale = decal.scale > 0 ? decal.scale : 1;
+    const bounds = this.estimateDecalBounds(decal, x, y, scale);
+
+    ctx.save();
+    try {
+      if (
+        !clipCtxToWalkableTiles(
+          ctx,
+          this.lastTiles,
+          this.mapWidth,
+          this.mapHeight,
+          this.tileSize,
+          bounds.minX,
+          bounds.minY,
+          bounds.maxX,
+          bounds.maxY,
+        )
+      ) {
+        return;
+      }
+      this.drawDecalUnclipped(ctx, decal, x, y, scale);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  private drawDecalUnclipped(
+    ctx: FloorCtx,
+    decal: FloorDecal,
+    x: number,
+    y: number,
+    scale: number,
+  ): void {
 
     // Explicit floor decal sprites (e.g., sprTrapScorchMark, sprPizzaSewerDecal) outside corpse/scorch/casing
     if (
@@ -899,11 +1072,27 @@ export class FloorBuffer {
     const ny = vy / spd;
     const ix = Math.round(x);
     const iy = Math.round(y);
+    const trailX = Math.round(ix - nx * 2);
+    const trailY = Math.round(iy - ny * 2);
     ctx.save();
-    ctx.globalAlpha = 0.42;
-    ctx.fillStyle = color;
-    ctx.fillRect(ix - 1, iy, 3, 2);
-    ctx.fillRect(Math.round(ix - nx * 2), Math.round(iy - ny * 2), 2, 1);
+    if (
+      clipCtxToWalkableTiles(
+        ctx,
+        this.lastTiles,
+        this.mapWidth,
+        this.mapHeight,
+        this.tileSize,
+        Math.min(ix - 1, trailX),
+        Math.min(iy, trailY),
+        Math.max(ix + 2, trailX + 2),
+        Math.max(iy + 2, trailY + 1),
+      )
+    ) {
+      ctx.globalAlpha = 0.42;
+      ctx.fillStyle = color;
+      ctx.fillRect(ix - 1, iy, 3, 2);
+      ctx.fillRect(trailX, trailY, 2, 1);
+    }
     ctx.restore();
   }
 }
