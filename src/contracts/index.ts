@@ -1029,6 +1029,7 @@ export interface RenderSettings {
   widescreen: boolean; // false = 320x240 (4:3), true = 426x240 (16:9)
   targetFps: TargetFps; // 30 = classic locked, 60 = smooth interpolated, 120 = ultra interpolated
   classic30Fps: boolean; // Kept synced as targetFps === 30 for backward compatibility
+  smoothInterpolation?: boolean; // true = sub-tick 60/120 Hz smooth interpolation & sub-texel presentation (default ON)
   screenShakeScale: number; // 0..1
   crosshairStyle: number; // 0..6
   showFps: boolean;
@@ -1155,8 +1156,26 @@ export interface PlaytestTelemetry {
   touchOverlayVisible?: boolean;
 }
 
+export interface RenderMotionSample {
+  tick: number;
+  alpha: number;
+  renderScale: number;
+  smoothMotion: boolean;
+  viewLeft: number;
+  viewTop: number;
+  cameraX: number;
+  cameraY: number;
+  playerX: number;
+  playerY: number;
+  playerAimAngle: number;
+  crosshairX: number;
+  crosshairY: number;
+  projectiles: Array<{ id: number; x: number; y: number }>;
+}
+
 export interface DebugBridge {
   getTelemetry(): PlaytestTelemetry;
+  getRenderSample?(): RenderMotionSample | null;
   getStateHash(): string;
   getScreen(): GameScreen;
   getLoadedAssets(): { mode: 'steam' | 'fallback'; sprites: number; sounds: number; fonts: number };

@@ -14,6 +14,7 @@ import {
   type PlayerState,
   type ProjectileEntity,
   type PropEntity,
+  type RenderMotionSample,
   type RenderSettings,
   type SimEvent,
   type SimState,
@@ -280,8 +281,42 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 /**
+ * Returns true when sub-tick interpolated motion and sub-texel presentation are active.
+ * Always disabled in Classic 30 FPS mode or when the user disables Smooth Interpolation.
+ */
+export function isSmoothMotionEnabled(settings: RenderSettings): boolean {
+  const isClassic30 = settings.targetFps === 30 || settings.classic30Fps;
+  if (isClassic30) return false;
+  return settings.smoothInterpolation !== undefined
+    ? settings.smoothInterpolation
+    : !settings.pixelSnap;
+}
+
+/**
+ * Horizontally clamps the center X coordinate of a world-space centered label so its
+ * full width stays within `[viewLeft + margin, viewLeft + viewW - margin]`.
+ */
+export function clampCenteredLabelX(
+  centerX: number,
+  textW: number,
+  viewLeft: number,
+  viewW: number,
+  margin: number = 4,
+): number {
+  const safeW = Math.max(0, textW);
+  if (safeW + margin * 2 >= viewW) {
+    return viewLeft + viewW * 0.5;
+  }
+  const halfW = safeW * 0.5;
+  const minCenter = viewLeft + margin + halfW;
+  const maxCenter = viewLeft + viewW - margin - halfW;
+  return Math.max(minCenter, Math.min(maxCenter, centerX));
+}
+
+/**
  * Teleport-safe 2D interpolation: prevents 1-frame streak artifacts when an entity
- * teleports (e.g., Crystal Throne Butt, Guardian blink, area warp, or portal snap).
+ * spawns from an uninitialized origin or teleports (e.g., Crystal Throne Butt,
+ * Guardian blink, area warp, or portal snap).
  */
 export function lerpPosSafe(
   prevX: number,
@@ -291,6 +326,12 @@ export function lerpPosSafe(
   t: number,
   maxJump: number = 56,
 ): { x: number; y: number } {
+  if (!Number.isFinite(prevX) || !Number.isFinite(prevY)) {
+    return { x, y };
+  }
+  if (prevX === 0 && prevY === 0 && Math.hypot(x, y) > 16) {
+    return { x, y };
+  }
   if (Math.hypot(x - prevX, y - prevY) > maxJump) {
     return { x, y };
   }
@@ -685,8 +726,23 @@ export class GameRenderer {
   private shieldDisappearTicks = 0;
   private logicalWidth = LOGICAL_WIDTH_4_3;
   private logicalHeight = LOGICAL_HEIGHT;
-  private readonly renderScale = 1;
+  private renderScale = 1;
   private renderTimeSec = 0;
+
+  // Render-rate aim target updated every rAF between 30 Hz sim ticks
+  private presentationAimWorldX = 0;
+  private presentationAimWorldY = 0;
+  private hasPresentationAim = false;
+
+  // Pre-tick interpolation snapshots captured outside SimState (keeps src/sim/ 100% untouched)
+  private snapshotTick = -1;
+  private snapshotAreaKey = '';
+  private prevPlayerSnap: { id: number; x: number; y: number } | null = null;
+  private prevWeaponKickSnap: [number, number] = [0, 0];
+  private prevPickupSnaps = new Map<number, { x: number; y: number }>();
+  private prevCasingSnaps = new Map<number, { x: number; y: number; z: number; angle: number }>();
+  private prevParticleSnaps = new Map<number, { x: number; y: number }>();
+  private lastRenderSample: RenderMotionSample | null = null;
 
   constructor(bundle: AssetBundle, data: UiDataProvider = DEFAULT_UI_DATA_PROVIDER) {
     this.bundle = bundle;
@@ -744,16 +800,182 @@ export class GameRenderer {
     return this.renderScale;
   }
 
+  getLastRenderSample(): RenderMotionSample | null {
+    return this.lastRenderSample;
+  }
+
   /**
-   * Configures native 1x backing canvas pixel dimensions (320x240 or 426x240)
-   * and fits its CSS presentation crisply with nearest-neighbor scaling without scrollbars.
+   * Snapshots entity coordinates immediately prior to a 30 Hz simulation tick so casings,
+   * sim-owned particles, weapon recoil kick, and portal-transition pulling interpolate smoothly
+   * at 60/120+ Hz without mutating SimState or affecting simulation determinism.
    */
-  applyCanvasSize(canvas: HTMLCanvasElement, settings: RenderSettings): void {
+  captureTickSnapshot(state: SimState): void {
+    this.snapshotTick = state.tick;
+    this.snapshotAreaKey = `${state.areaCode}:${state.loop}:${state.map.width}x${state.map.height}`;
+    this.prevPlayerSnap = { id: state.player.id, x: state.player.x, y: state.player.y };
+    this.prevWeaponKickSnap[0] = state.player.weapons[0]?.kickOffset ?? 0;
+    this.prevWeaponKickSnap[1] = state.player.weapons[1]?.kickOffset ?? 0;
+
+    this.prevPickupSnaps.clear();
+    for (let i = 0; i < state.pickups.length; i++) {
+      const pk = state.pickups[i]!;
+      this.prevPickupSnaps.set(pk.id, { x: pk.x, y: pk.y });
+    }
+    this.prevCasingSnaps.clear();
+    for (let i = 0; i < state.casings.length; i++) {
+      const c = state.casings[i]!;
+      if (!c.baked) {
+        this.prevCasingSnaps.set(c.id, { x: c.x, y: c.y, z: c.z, angle: c.angle });
+      }
+    }
+    this.prevParticleSnaps.clear();
+    for (let i = 0; i < state.particles.length; i++) {
+      const pt = state.particles[i]!;
+      this.prevParticleSnaps.set(pt.id, { x: pt.x, y: pt.y });
+    }
+  }
+
+  /**
+   * Clears pre-tick interpolation snapshots after warps, area transitions, or run restarts.
+   */
+  clearTickSnapshot(): void {
+    this.snapshotTick = -1;
+    this.snapshotAreaKey = '';
+    this.prevPlayerSnap = null;
+    this.prevWeaponKickSnap[0] = 0;
+    this.prevWeaponKickSnap[1] = 0;
+    this.prevPickupSnaps.clear();
+    this.prevCasingSnaps.clear();
+    this.prevParticleSnaps.clear();
+    this.hasPresentationAim = false;
+  }
+
+  private hasMatchingSnapshot(state: SimState): boolean {
+    if (this.snapshotTick !== state.tick - 1) return false;
+    const key = `${state.areaCode}:${state.loop}:${state.map.width}x${state.map.height}`;
+    return key === this.snapshotAreaKey;
+  }
+
+  getInterpolatedPlayerPos(state: SimState, alpha: number): { x: number; y: number } {
+    const p = state.player;
+    if (
+      state.phase === 'portal_transition' &&
+      this.hasMatchingSnapshot(state) &&
+      this.prevPlayerSnap &&
+      this.prevPlayerSnap.id === p.id
+    ) {
+      return lerpPosSafe(this.prevPlayerSnap.x, this.prevPlayerSnap.y, p.x, p.y, alpha, 56);
+    }
+    return lerpPosSafe(p.prevX, p.prevY, p.x, p.y, alpha, 56);
+  }
+
+  private getInterpolatedPickupPos(state: SimState, pk: PickupEntity, alpha: number): { x: number; y: number } {
+    if (state.phase === 'portal_transition' && this.hasMatchingSnapshot(state)) {
+      const prev = this.prevPickupSnaps.get(pk.id);
+      if (prev) {
+        return lerpPosSafe(prev.x, prev.y, pk.x, pk.y, alpha, 56);
+      }
+      return { x: pk.x, y: pk.y };
+    }
+    return lerpPosSafe(pk.prevX ?? pk.x, pk.prevY ?? pk.y, pk.x, pk.y, alpha, 56);
+  }
+
+  private getInterpolatedCasingPose(
+    state: SimState,
+    casing: CasingEntity,
+    alpha: number,
+  ): { x: number; y: number; z: number; angle: number } {
+    if (alpha < 1 && this.hasMatchingSnapshot(state)) {
+      const prev = this.prevCasingSnaps.get(casing.id);
+      if (prev && Math.hypot(casing.x - prev.x, casing.y - prev.y) <= 48) {
+        return {
+          x: lerp(prev.x, casing.x, alpha),
+          y: lerp(prev.y, casing.y, alpha),
+          z: lerp(prev.z, casing.z, alpha),
+          angle: lerp(prev.angle, casing.angle, alpha),
+        };
+      }
+    }
+    return { x: casing.x, y: casing.y, z: casing.z, angle: casing.angle };
+  }
+
+  private getInterpolatedParticlePos(
+    state: SimState,
+    pt: { id: number; x: number; y: number },
+    alpha: number,
+  ): { x: number; y: number } {
+    if (alpha < 1 && this.hasMatchingSnapshot(state)) {
+      const prev = this.prevParticleSnaps.get(pt.id);
+      if (prev) {
+        return lerpPosSafe(prev.x, prev.y, pt.x, pt.y, alpha, 48);
+      }
+    }
+    return { x: pt.x, y: pt.y };
+  }
+
+  private getInterpolatedWeaponKick(state: SimState, slotIdx: 0 | 1, alpha: number): number {
+    const kick = state.player.weapons[slotIdx]?.kickOffset ?? 0;
+    if (alpha < 1 && this.hasMatchingSnapshot(state)) {
+      const prevKick = this.prevWeaponKickSnap[slotIdx];
+      if (prevKick > kick) {
+        return lerp(prevKick, kick, alpha);
+      }
+    }
+    return kick;
+  }
+
+  private snapCoord(value: number, worldSnap: boolean, scale: number): number {
+    if (worldSnap) return Math.round(value);
+    if (scale > 1) return Math.round(value * scale) / scale;
+    return value;
+  }
+
+  /**
+   * Configures backing canvas pixel dimensions and CSS presentation.
+   * When smooth sub-tick interpolation is active in a browser viewport, scales the backing
+   * canvas by an integer `renderScale` (1x..4x) matched to the display zoom with
+   * `imageSmoothingEnabled = false` so every 1x tile and sprite stays strictly locked to the
+   * exact same chunky pixel grid (zero mixels, zero tile seams) while panning smoothly at 120 Hz.
+   */
+  applyCanvasSize(
+    canvas: HTMLCanvasElement,
+    settings: RenderSettings,
+    availableSize?: { width: number; height: number },
+  ): void {
     const targetW = settings.widescreen ? LOGICAL_WIDTH_16_9 : LOGICAL_WIDTH_4_3;
     const targetH = LOGICAL_HEIGHT;
+    const smoothMotion = isSmoothMotionEnabled(settings);
     this.logicalWidth = targetW;
     this.logicalHeight = targetH;
 
+    let finalScale = 1;
+    let nextRenderScale = 1;
+    if (typeof window !== 'undefined') {
+      const vw = Math.max(1, availableSize?.width ?? window.innerWidth);
+      const vh = Math.max(1, availableSize?.height ?? window.innerHeight);
+      const scale = Math.min(vw / targetW, vh / targetH);
+      // Use exact integer scale when filling >=80% of screen, else crisp aspect-fit
+      const intScale = Math.floor(scale);
+      finalScale =
+        intScale >= 1 && (intScale * targetW >= vw * 0.8 || intScale * targetH >= vh * 0.8)
+          ? intScale
+          : scale;
+      if (smoothMotion) {
+        const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+        const physicalScale = finalScale * dpr;
+        const rounded = Math.round(physicalScale);
+        nextRenderScale =
+          Math.abs(physicalScale - rounded) < 0.02
+            ? Math.max(1, Math.min(4, rounded))
+            : Math.max(2, Math.min(4, rounded));
+      }
+      const cssW = Math.max(1, Math.floor(targetW * finalScale));
+      const cssH = Math.max(1, Math.floor(targetH * finalScale));
+      canvas.style.width = `${cssW}px`;
+      canvas.style.height = `${cssH}px`;
+    }
+
+    this.renderScale = nextRenderScale;
     const backingW = targetW * this.renderScale;
     const backingH = targetH * this.renderScale;
     if (canvas.width !== backingW) canvas.width = backingW;
@@ -763,22 +985,7 @@ export class GameRenderer {
     }
 
     this.camera.setViewport(targetW, targetH);
-    this.camera.pixelSnap = settings.pixelSnap;
-
-    if (typeof window !== 'undefined') {
-      const vw = Math.max(1, window.innerWidth);
-      const vh = Math.max(1, window.innerHeight);
-      const scale = Math.min(vw / targetW, vh / targetH);
-      // Use exact integer scale when filling >=80% of screen, else crisp aspect-fit
-      const intScale = Math.floor(scale);
-      const finalScale = intScale >= 1 && (intScale * targetW >= vw * 0.8 || intScale * targetH >= vh * 0.8)
-        ? intScale
-        : scale;
-      const cssW = Math.max(1, Math.floor(targetW * finalScale));
-      const cssH = Math.max(1, Math.floor(targetH * finalScale));
-      canvas.style.width = `${cssW}px`;
-      canvas.style.height = `${cssH}px`;
-    }
+    this.camera.pixelSnap = !smoothMotion;
   }
 
   /**
@@ -798,6 +1005,7 @@ export class GameRenderer {
     this.lowAmmoWarnedPools.clear();
     this.screenHurtFlashTicks = 0;
     this.screenBlastFlashTicks = 0;
+    this.clearTickSnapshot();
     this.crosshairHitTicks = 0;
     this.crosshairRecoil = 0;
     this.meleeSwingAnim = 0;
@@ -1399,22 +1607,24 @@ export class GameRenderer {
     py: number,
     isOffhand: boolean,
     kick: number,
+    aimAngle: number = player.aimAngle,
+    facing: 1 | -1 = player.facing,
   ): { x: number; y: number } {
-    const handSide = isOffhand ? -player.facing : player.facing;
+    const handSide = isOffhand ? -facing : facing;
     const isDualWielding =
       player.mutant === 'steroids' && player.weapons[0] !== null && player.weapons[1] !== null;
     if (isDualWielding) {
-      const perpX = -Math.sin(player.aimAngle);
-      const perpY = Math.cos(player.aimAngle);
+      const perpX = -Math.sin(aimAngle);
+      const perpY = Math.cos(aimAngle);
       const dualSign = isOffhand ? -1 : 1;
       return {
-        x: px + handSide * 4 + perpX * dualSign * 4.5 - Math.cos(player.aimAngle) * kick,
-        y: py + 1 + perpY * dualSign * 3.5 + (isOffhand ? -1.5 : 1.5) - Math.sin(player.aimAngle) * kick,
+        x: px + handSide * 4 + perpX * dualSign * 4.5 - Math.cos(aimAngle) * kick,
+        y: py + 1 + perpY * dualSign * 3.5 + (isOffhand ? -1.5 : 1.5) - Math.sin(aimAngle) * kick,
       };
     }
     return {
-      x: px + handSide * 3 - Math.cos(player.aimAngle) * kick,
-      y: py + 1 - Math.sin(player.aimAngle) * kick,
+      x: px + handSide * 3 - Math.cos(aimAngle) * kick,
+      y: py + 1 - Math.sin(aimAngle) * kick,
     };
   }
 
@@ -1519,7 +1729,13 @@ export class GameRenderer {
     this.renderTimeSec += dtSeconds;
     const ticks = Math.max(0, dtSeconds * 30);
     const isClassic30 = settings.targetFps === 30 || settings.classic30Fps;
+    const smoothMotion = isSmoothMotionEnabled(settings);
     const alpha = isClassic30 ? 1 : Math.max(0, Math.min(1, interpAlpha));
+    if (Number.isFinite(aimWorldX) && Number.isFinite(aimWorldY)) {
+      this.presentationAimWorldX = aimWorldX;
+      this.presentationAimWorldY = aimWorldY;
+      this.hasPresentationAim = true;
+    }
 
     // Subtle Boss Intro camera focus beat (pans gently ~30% toward boss, then glides back)
     if (state.boss && !state.boss.defeated && state.boss.introTicks > 10) {
@@ -1542,8 +1758,11 @@ export class GameRenderer {
     }
 
     // Smooth camera tracking using teleport-safe interpolated player position at 60/120 FPS
-    const camPlayerPos = lerpPosSafe(state.player.prevX, state.player.prevY, state.player.x, state.player.y, alpha, 56);
-    this.camera.update(camPlayerPos.x, camPlayerPos.y, aimWorldX, aimWorldY, dtSeconds, settings);
+    const camPlayerPos = this.getInterpolatedPlayerPos(state, alpha);
+    this.camera.update(camPlayerPos.x, camPlayerPos.y, aimWorldX, aimWorldY, dtSeconds, {
+      screenShakeScale: settings.screenShakeScale,
+      pixelSnap: !smoothMotion,
+    });
 
     // Decay melee swing snap interpolation (per hand for Steroids!)
     if (this.meleeSwingAnim > 0) {
@@ -1807,8 +2026,17 @@ export class GameRenderer {
     const h = LOGICAL_HEIGHT;
     this.logicalWidth = w;
     this.logicalHeight = h;
+    const smoothMotion = isSmoothMotionEnabled(settings);
+    const worldSnap = !smoothMotion;
+    const ctxCanvas = (ctx as { canvas?: { width?: number } }).canvas;
+    const inferredScale =
+      ctxCanvas && typeof ctxCanvas.width === 'number' && w > 0 ? ctxCanvas.width / w : this.renderScale;
+    const activeScale =
+      smoothMotion && Number.isFinite(inferredScale) && inferredScale >= 1
+        ? Math.round(inferredScale)
+        : 1;
     this.camera.setViewport(w, h);
-    this.camera.pixelSnap = settings.pixelSnap;
+    this.camera.pixelSnap = worldSnap;
 
     ctx.imageSmoothingEnabled = false;
 
@@ -1847,20 +2075,41 @@ export class GameRenderer {
     }
 
     const view = this.camera.getViewOrigin();
-    const viewLeft = settings.pixelSnap ? Math.round(view.left) : view.left;
-    const viewTop = settings.pixelSnap ? Math.round(view.top) : view.top;
+    const stableView = this.camera.getStableViewOrigin();
+    const viewLeft = this.snapCoord(view.left, worldSnap, activeScale);
+    const viewTop = this.snapCoord(view.top, worldSnap, activeScale);
     const isSteam = this.bundle.sourceMode === 'steam';
 
-    // Continuous solid biome wall-top roof background clear (ZERO black void, ZERO Steam halo seams!)
-    fillBiomeRoofRect(ctx, state.biome, viewLeft, viewTop, w, h, 0, 0, isSteam);
+    // Continuous solid biome wall-top roof background clear (1-texel overscan prevents fractional right/bottom edge slivers)
+    fillBiomeRoofRect(ctx, state.biome, viewLeft, viewTop, w + 2, h + 2, -1, -1, isSteam);
 
-    // Teleport-safe interpolated player coords
-    const playerPos = lerpPosSafe(state.player.prevX, state.player.prevY, state.player.x, state.player.y, alpha, 56);
-    const playerX = playerPos.x;
-    const playerY = playerPos.y;
+    // Teleport-safe interpolated player coords (handles portal_transition pull smoothly too)
+    const playerPos = this.getInterpolatedPlayerPos(state, alpha);
+    const playerX = this.snapCoord(playerPos.x, worldSnap, activeScale);
+    const playerY = this.snapCoord(playerPos.y, worldSnap, activeScale);
+
+    // Render-rate player aim angle (tracks pointer/gamepad at full monitor refresh instead of stepping at 30 Hz)
+    let liveAimAngle: number | undefined;
+    if (state.player.alive && state.phase === 'playing' && !isClassic30) {
+      if (cursorScreen && inputMode === 'kbm') {
+        const aimWx = stableView.left + cursorScreen.x;
+        const aimWy = stableView.top + cursorScreen.y;
+        const adx = aimWx - playerPos.x;
+        const ady = aimWy - playerPos.y;
+        if (adx * adx + ady * ady > 0.25) {
+          liveAimAngle = Math.atan2(ady, adx);
+        }
+      } else if (this.hasPresentationAim) {
+        const adx = this.presentationAimWorldX - playerPos.x;
+        const ady = this.presentationAimWorldY - playerPos.y;
+        if (adx * adx + ady * ady > 0.25) {
+          liveAimAngle = Math.atan2(ady, adx);
+        }
+      }
+    }
 
     // ------------------------------------------------------------------------
-    // LAYER 1: Persistent 1x Native FloorBuffer (exact 1:1 logical pixel grid)
+    // LAYER 1: Persistent 1x Native FloorBuffer (exact integer backing-pixel offset -> zero seams)
     // ------------------------------------------------------------------------
     const floorCanvas = this.floorBuffer.getCanvas();
     if (floorCanvas) {
@@ -1869,13 +2118,13 @@ export class GameRenderer {
       const logicalFloorH = Math.floor(floorCanvas.height / floorScale);
       const srcX = Math.max(0, Math.floor(viewLeft));
       const srcY = Math.max(0, Math.floor(viewTop));
-      const srcRight = Math.min(logicalFloorW, Math.ceil(viewLeft + w));
-      const srcBot = Math.min(logicalFloorH, Math.ceil(viewTop + h));
+      const srcRight = Math.min(logicalFloorW, Math.ceil(viewLeft + w) + 1);
+      const srcBot = Math.min(logicalFloorH, Math.ceil(viewTop + h) + 1);
       const srcW = srcRight - srcX;
       const srcH = srcBot - srcY;
       if (srcW > 0 && srcH > 0) {
-        const dstX = settings.pixelSnap ? Math.round(srcX - viewLeft) : srcX - viewLeft;
-        const dstY = settings.pixelSnap ? Math.round(srcY - viewTop) : srcY - viewTop;
+        const dstX = this.snapCoord(srcX - viewLeft, worldSnap, activeScale);
+        const dstY = this.snapCoord(srcY - viewTop, worldSnap, activeScale);
         ctx.drawImage(
           floorCanvas,
           srcX * floorScale,
@@ -1897,27 +2146,27 @@ export class GameRenderer {
     // ------------------------------------------------------------------------
     // LAYER 2: 7-3 Throne Carpet & Y.V.'s Crib/Mansion Rug (clipped BEFORE walls!) + Wall Base AO & Outer Outlines
     // ------------------------------------------------------------------------
-    this.renderThroneHallCarpet(ctx, state, settings.pixelSnap);
-    this.renderVenuzCarpet(ctx, state, settings.pixelSnap);
+    this.renderThroneHallCarpet(ctx, state, true);
+    this.renderVenuzCarpet(ctx, state, true);
     const wallRange = this.renderWallBases(ctx, map, viewLeft, viewTop, w, h, areaDef);
 
     // ------------------------------------------------------------------------
     // LAYER 3: Floor Hazards (Revive Areas, Trap Scorch), Settled Live Corpses, Throne Telegraph, Snares, Shadows, Pickups, Portal
     // ------------------------------------------------------------------------
-    this.renderFloorHazards(ctx, state, viewLeft, viewTop, w, h, settings.pixelSnap);
+    this.renderFloorHazards(ctx, state, viewLeft, viewTop, w, h, true);
     for (let i = 0; i < state.corpses.length; i++) {
       const corpse = state.corpses[i]!;
       if (!corpse.baked) continue;
       if (this.isOutsideView(corpse.x, corpse.y, 32, viewLeft, viewTop, w, h)) continue;
-      this.renderCorpse(ctx, corpse, settings.pixelSnap, alpha);
+      this.renderCorpse(ctx, corpse, worldSnap, alpha, activeScale);
     }
     this.renderThroneBeamTelegraph(ctx, state, alpha);
-    this.renderSnareTraps(ctx, state, viewLeft, viewTop, w, h, settings.pixelSnap, alpha);
-    this.renderPortalStrikeAim(ctx, state, settings.pixelSnap);
-    this.renderGroundShadows(ctx, state, playerX, playerY, alpha);
-    this.renderPickups(ctx, state.pickups, state.tick, settings.pixelSnap, alpha);
+    this.renderSnareTraps(ctx, state, viewLeft, viewTop, w, h, worldSnap, alpha);
+    this.renderPortalStrikeAim(ctx, state, worldSnap);
+    this.renderGroundShadows(ctx, state, playerX, playerY, alpha, worldSnap, activeScale);
+    this.renderPickups(ctx, state, state.pickups, state.tick, worldSnap, alpha, activeScale);
     if (state.portal.active) {
-      this.renderPortal(ctx, state, settings.pixelSnap);
+      this.renderPortal(ctx, state, true);
     }
 
     // ------------------------------------------------------------------------
@@ -1931,7 +2180,7 @@ export class GameRenderer {
       if (this.isOutsideView(prop.x, prop.y, propCullMargin(prop), viewLeft, viewTop, w, h)) continue;
       drawList.push({
         sortY: propDepthSortY(prop),
-        draw: () => this.renderProp(ctx, prop, state.tick, settings.pixelSnap, map),
+        draw: () => this.renderProp(ctx, prop, state.tick, true, map),
       });
     }
 
@@ -1942,36 +2191,41 @@ export class GameRenderer {
       if (this.isOutsideView(cPos.x, cPos.y, 32, viewLeft, viewTop, w, h)) continue;
       drawList.push({
         sortY: cPos.y - 2,
-        draw: () => this.renderCorpse(ctx, corpse, settings.pixelSnap, alpha),
+        draw: () => this.renderCorpse(ctx, corpse, worldSnap, alpha, activeScale),
       });
     }
 
     for (let i = 0; i < state.casings.length; i++) {
       const casing = state.casings[i]!;
       if (casing.baked) continue;
-      if (this.isOutsideView(casing.x, casing.y, 16, viewLeft, viewTop, w, h)) continue;
+      const pose = this.getInterpolatedCasingPose(state, casing, alpha);
+      if (this.isOutsideView(pose.x, pose.y, 16, viewLeft, viewTop, w, h)) continue;
+      const cx = this.snapCoord(pose.x, worldSnap, activeScale);
+      const cy = this.snapCoord(pose.y, worldSnap, activeScale);
+      const cz = pose.z;
+      const cAngle = pose.angle;
       drawList.push({
-        sortY: casing.y - 1,
-        draw: () => this.renderCasing(ctx, casing, settings.pixelSnap),
+        sortY: pose.y - 1,
+        draw: () => this.renderCasing(ctx, casing, worldSnap, cx, cy, cz, cAngle),
       });
     }
 
     // Player
     drawList.push({
       sortY: playerY,
-      draw: () => this.renderPlayer(ctx, state, playerX, playerY, settings.pixelSnap),
+      draw: () => this.renderPlayer(ctx, state, playerX, playerY, worldSnap, alpha, liveAimAngle, activeScale),
     });
 
     // Enemies & Bosses
     for (let i = 0; i < state.enemies.length; i++) {
       const enemy = state.enemies[i]!;
       const ePos = lerpPosSafe(enemy.prevX, enemy.prevY, enemy.x, enemy.y, alpha, 56);
-      const ex = ePos.x;
-      const ey = ePos.y;
+      const ex = this.snapCoord(ePos.x, worldSnap, activeScale);
+      const ey = this.snapCoord(ePos.y, worldSnap, activeScale);
       if (this.isOutsideView(ex, ey, enemy.isBoss ? 140 : 36, viewLeft, viewTop, w, h)) continue;
       drawList.push({
         sortY: ey,
-        draw: () => this.renderEnemy(ctx, enemy, ex, ey, state.tick, settings.pixelSnap, map, alpha),
+        draw: () => this.renderEnemy(ctx, enemy, ex, ey, state.tick, worldSnap, map, alpha),
       });
     }
 
@@ -2015,8 +2269,9 @@ export class GameRenderer {
     // ------------------------------------------------------------------------
     // LAYER 5: Cohesive Throne Mega-Beam, Projectiles + Trails, Smoke, Muzzles, Shockwaves, Particles, Text
     // ------------------------------------------------------------------------
-    this.renderThroneMegaBeamColumn(ctx, state, settings.pixelSnap, alpha);
+    this.renderThroneMegaBeamColumn(ctx, state, worldSnap, alpha);
 
+    const sampledProjectiles: Array<{ id: number; x: number; y: number }> = [];
     for (let i = 0; i < state.projectiles.length; i++) {
       const proj = state.projectiles[i]!;
       // Throne Mega-Beam segments are rendered together as ONE cohesive multi-layer column above
@@ -2025,8 +2280,11 @@ export class GameRenderer {
         proj.kind === 'melee_slash'
           ? { x: proj.x, y: proj.y }
           : lerpPosSafe(proj.prevX, proj.prevY, proj.x, proj.y, alpha, 110);
-      const px = pPos.x;
-      const py = pPos.y;
+      const px = this.snapCoord(pPos.x, worldSnap, activeScale);
+      const py = this.snapCoord(pPos.y, worldSnap, activeScale);
+      if (proj.kind !== 'melee_slash' && sampledProjectiles.length < 8) {
+        sampledProjectiles.push({ id: proj.id, x: px, y: py });
+      }
       const isUnifiedBeam =
         (proj.kind === 'laser' || proj.kind === 'enemy_laser') &&
         proj.beamOriginX !== undefined &&
@@ -2047,21 +2305,21 @@ export class GameRenderer {
       } else if (this.isOutsideView(px, py, 64, viewLeft, viewTop, w, h)) {
         continue;
       }
-      this.renderProjectile(ctx, state, proj, px, py, state.tick, settings.pixelSnap, alpha);
+      this.renderProjectile(ctx, state, proj, px, py, state.tick, worldSnap, alpha);
     }
 
     this.renderSmokePuffs(ctx);
     this.renderMuzzleFlashes(ctx);
     this.renderShockwaves(ctx);
     this.renderImpactStars(ctx);
-    this.renderParticles(ctx, state, settings.pixelSnap);
-    const crossWorldX = cursorScreen ? viewLeft + cursorScreen.x : state.player.x + Math.cos(state.player.aimAngle) * 32;
-    const crossWorldY = cursorScreen ? viewTop + cursorScreen.y : state.player.y + Math.sin(state.player.aimAngle) * 32;
+    this.renderParticles(ctx, state, worldSnap, alpha, activeScale);
+    const crossWorldX = cursorScreen ? viewLeft + cursorScreen.x : playerX + Math.cos(liveAimAngle ?? state.player.aimAngle) * 32;
+    const crossWorldY = cursorScreen ? viewTop + cursorScreen.y : playerY + Math.sin(liveAimAngle ?? state.player.aimAngle) * 32;
     this.renderFloatingTexts(ctx, state, viewLeft, viewTop, w, crossWorldX, crossWorldY);
 
-    // Nearby weapon & interactable prop prompts in world space (adaptive KBM/gamepad/touch)
-    this.renderNearbyWeaponPrompt(ctx, state, playerX, playerY, inputMode, viewTop, gamepadFamily);
-    this.renderNearbyPropPrompt(ctx, state, playerX, playerY, inputMode, viewTop, gamepadFamily);
+    // Nearby weapon & interactable prop prompts in world space (adaptive KBM/gamepad/touch, viewport-clamped)
+    this.renderNearbyWeaponPrompt(ctx, state, playerX, playerY, inputMode, viewLeft, viewTop, w, gamepadFamily);
+    this.renderNearbyPropPrompt(ctx, state, playerX, playerY, inputMode, viewLeft, viewTop, w, gamepadFamily);
 
     ctx.restore();
 
@@ -2080,20 +2338,42 @@ export class GameRenderer {
         intensity: 1,
       });
     }
-    this.lighting.render(ctx, state, this.camera, playerX, playerY, alpha, this.extraLightScratch);
+    this.lighting.render(ctx, state, this.camera, playerX, playerY, alpha, this.extraLightScratch, {
+      left: viewLeft,
+      top: viewTop,
+    });
     this.renderBiomeAmbientParticles(ctx, state.biome, viewLeft, viewTop, w, h);
     this.renderScreenEffects(ctx, state, w, h);
 
     // ------------------------------------------------------------------------
     // LAYER 7: Crosshair (sprCrosshair for KBM/Gamepad, subtle translucent aim reticle for Touch)
     // ------------------------------------------------------------------------
+    const crossScreenX = cursorScreen ? this.snapCoord(cursorScreen.x, worldSnap, activeScale) : 0;
+    const crossScreenY = cursorScreen ? this.snapCoord(cursorScreen.y, worldSnap, activeScale) : 0;
     if (cursorScreen) {
       if (inputMode === 'touch') {
-        this.renderTouchAimReticle(ctx, cursorScreen.x, cursorScreen.y);
+        this.renderTouchAimReticle(ctx, crossScreenX, crossScreenY, worldSnap);
       } else {
-        this.renderCrosshair(ctx, cursorScreen.x, cursorScreen.y, settings.crosshairStyle);
+        this.renderCrosshair(ctx, crossScreenX, crossScreenY, settings.crosshairStyle, worldSnap);
       }
     }
+
+    this.lastRenderSample = {
+      tick: state.tick,
+      alpha,
+      renderScale: activeScale,
+      smoothMotion,
+      viewLeft,
+      viewTop,
+      cameraX: this.camera.x,
+      cameraY: this.camera.y,
+      playerX,
+      playerY,
+      playerAimAngle: liveAimAngle ?? state.player.aimAngle,
+      crosshairX: crossScreenX,
+      crosshairY: crossScreenY,
+      projectiles: sampledProjectiles,
+    };
   }
 
   private isOutsideView(
@@ -2386,14 +2666,26 @@ export class GameRenderer {
     playerX: number,
     playerY: number,
     alpha: number,
+    pixelSnap: boolean = true,
+    activeScale: number = 1,
   ): void {
     ctx.save();
-    // Authentic Nuclear Throne crisp flat centered integer-pixel oval contact shadows directly beneath entities
+    // Authentic Nuclear Throne crisp flat centered 1x-pixel oval contact shadows directly beneath entities
     ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    const drawOvalAt = (cx: number, cy: number, rx: number, ry: number): void => {
+      if (pixelSnap) {
+        fillPixelOval(ctx, Math.round(cx), Math.round(cy), rx, ry);
+      } else {
+        ctx.save();
+        ctx.translate(cx, cy);
+        fillPixelOval(ctx, 0, 0, rx, ry);
+        ctx.restore();
+      }
+    };
 
     // Player shadow
     if (state.player.alive) {
-      fillPixelOval(ctx, Math.round(playerX), Math.round(playerY + 5), 6, 3);
+      drawOvalAt(playerX, this.snapCoord(playerY + 5, pixelSnap, activeScale), 6, 3);
     }
 
     // Enemy & Boss centered contact shadows
@@ -2401,19 +2693,20 @@ export class GameRenderer {
       const e = state.enemies[i]!;
       if (e.bossId === 'nuclear_throne') continue;
       const ePos = lerpPosSafe(e.prevX, e.prevY, e.x, e.y, alpha, 56);
-      const ex = Math.round(ePos.x);
-      const ey = Math.round(ePos.y);
+      const ex = this.snapCoord(ePos.x, pixelSnap, activeScale);
+      const ey = this.snapCoord(ePos.y, pixelSnap, activeScale);
       const elev = e.elevated ? Math.max(0, e.elevZ ?? 14) : 0;
       const elevScale = Math.max(0.45, 1 - elev * 0.015);
       const rx = Math.max(4, Math.round(e.radius * 0.92 * elevScale));
       const ry = Math.max(2, Math.round(e.radius * 0.44 * elevScale));
-      fillPixelOval(ctx, ex, ey + Math.min(9, Math.round(e.radius * 0.6)), rx, ry);
+      drawOvalAt(ex, ey + Math.min(9, Math.round(e.radius * 0.6)), rx, ry);
 
       if (e.bossId === 'lil_hunter' && e.elevated) {
         ctx.save();
         const ringPulse = Math.round(10 + Math.sin(this.renderTimeSec * 22) * 3);
         ctx.fillStyle = 'rgba(255, 72, 82, 0.85)';
-        drawPixelRing(ctx, ex, ey + 4, ringPulse, 1, 4, Math.floor(this.renderTimeSec * 12));
+        ctx.translate(ex, ey + 4);
+        drawPixelRing(ctx, 0, 0, ringPulse, 1, 4, Math.floor(this.renderTimeSec * 12));
         ctx.restore();
         ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
       }
@@ -2694,10 +2987,12 @@ export class GameRenderer {
 
   private renderPickups(
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    state: SimState,
     pickups: readonly PickupEntity[],
     tick: number,
     pixelSnap: boolean,
     alpha: number = 1,
+    activeScale: number = 1,
   ): void {
     for (let i = 0; i < pickups.length; i++) {
       const pk = pickups[i]!;
@@ -2712,9 +3007,10 @@ export class GameRenderer {
       if (!isCursedAmmo && pk.lifeTicks > 0 && pk.lifeTicks < 60 && Math.floor(pk.lifeTicks / 4) % 2 === 0) {
         continue;
       }
-      const pkPos = lerpPosSafe(pk.prevX ?? pk.x, pk.prevY ?? pk.y, pk.x, pk.y, alpha, 56);
-      const bob = Math.sin((tick + pk.id * 7) * 0.22) * 1.4;
-      const py = pkPos.y + bob;
+      const rawPkPos = this.getInterpolatedPickupPos(state, pk, alpha);
+      const bob = Math.sin((tick + (pixelSnap ? 0 : alpha) + pk.id * 7) * 0.22) * 1.4;
+      const pkPos = { x: this.snapCoord(rawPkPos.x, pixelSnap, activeScale), y: rawPkPos.y };
+      const py = this.snapCoord(pkPos.y + bob, pixelSnap, activeScale);
       let spr = 'sprRad';
       if (pk.kind === 'big_rad') spr = this.sprites.hasSprite('sprBigRad') ? 'sprBigRad' : 'sprRadBig';
       else if (pk.kind === 'ammo') spr = 'sprAmmo';
@@ -3124,20 +3420,21 @@ export class GameRenderer {
     corpse: CorpseEntity,
     pixelSnap: boolean,
     alpha: number = 1,
+    activeScale: number = 1,
   ): void {
-    const cPos = lerpPosSafe(corpse.prevX ?? corpse.x, corpse.prevY ?? corpse.y, corpse.x, corpse.y, alpha, 56);
-    const drew = this.sprites.draw(ctx, corpse.sprite, cPos.x, cPos.y, {
+    const rawPos = lerpPosSafe(corpse.prevX ?? corpse.x, corpse.prevY ?? corpse.y, corpse.x, corpse.y, alpha, 56);
+    const cx = this.snapCoord(rawPos.x, pixelSnap, activeScale);
+    const cy = this.snapCoord(rawPos.y, pixelSnap, activeScale);
+    const drew = this.sprites.draw(ctx, corpse.sprite, cx, cy, {
       frame: corpse.frame,
       flipX: corpse.facing === -1,
       pixelSnap,
     });
     if (!drew) {
-      const x = Math.round(cPos.x);
-      const y = Math.round(cPos.y);
       ctx.fillStyle = '#241418';
-      ctx.fillRect(x - 6, y - 3, 12, 6);
+      ctx.fillRect(cx - 6, cy - 3, 12, 6);
       ctx.fillStyle = '#8f292e';
-      ctx.fillRect(x - 5, y - 2, 10, 4);
+      ctx.fillRect(cx - 5, cy - 2, 10, 4);
     }
   }
 
@@ -3145,20 +3442,24 @@ export class GameRenderer {
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
     casing: CasingEntity,
     pixelSnap: boolean,
+    cx: number = casing.x,
+    cy: number = casing.y,
+    cz: number = casing.z,
+    angle: number = casing.angle,
   ): void {
-    const drawY = casing.y - Math.max(0, casing.z);
+    const drawY = cy - Math.max(0, cz);
     const spr =
       casing.kind === 'shell'
         ? 'sprShotShell'
         : casing.kind === 'bullet'
           ? 'sprBulletShell'
           : '';
-    if (spr && this.sprites.draw(ctx, spr, casing.x, drawY, { rotation: casing.angle, pixelSnap })) {
+    if (spr && this.sprites.draw(ctx, spr, cx, drawY, { rotation: angle, pixelSnap })) {
       return;
     }
     ctx.save();
-    ctx.translate(Math.round(casing.x), Math.round(drawY));
-    ctx.rotate(casing.angle);
+    ctx.translate(pixelSnap ? Math.round(cx) : cx, pixelSnap ? Math.round(drawY) : drawY);
+    ctx.rotate(angle);
     ctx.fillStyle =
       casing.kind === 'shell'
         ? '#d94538'
@@ -3177,6 +3478,9 @@ export class GameRenderer {
     px: number,
     py: number,
     pixelSnap: boolean,
+    alpha: number = 1,
+    liveAimAngle?: number,
+    activeScale: number = 1,
   ): void {
     const player = state.player;
     const mutantDef = this.data.getMutant(player.mutant);
@@ -3286,8 +3590,15 @@ export class GameRenderer {
       }
     }
 
-    // Aiming direction: behind player when aiming UP (sin(aimAngle) < 0), in front when aiming DOWN
-    const aimingUp = Math.sin(player.aimAngle) < 0;
+    // Render-rate aiming direction & facing: weapon rotates smoothly at monitor refresh without waiting for 30 Hz tick
+    const renderAimAngle = liveAimAngle ?? player.aimAngle;
+    const renderFacing: 1 | -1 =
+      liveAimAngle !== undefined && Math.abs(Math.cos(liveAimAngle)) > 1e-4
+        ? Math.cos(liveAimAngle) < 0
+          ? -1
+          : 1
+        : player.facing;
+    const aimingUp = Math.sin(renderAimAngle) < 0;
     const activeSlotIdx = player.activeSlot;
     const offhandSlotIdx: 0 | 1 = activeSlotIdx === 0 ? 1 : 0;
     const activeWeaponSlot = player.weapons[activeSlotIdx];
@@ -3302,14 +3613,22 @@ export class GameRenderer {
       const wepDef = this.data.getWeapon(slot.weaponId);
       const isMelee = wepDef?.ammoType === 'melee' || wepDef?.projectileKind === 'melee_slash';
       const wepSpr = resolveWeaponSpriteName(slot.weaponId, this.data);
-      const kick = slot.kickOffset || 0;
-      const flipY = Math.cos(player.aimAngle) < 0;
+      const kick = this.getInterpolatedWeaponKick(state, slotIdx, alpha);
+      const flipY = Math.cos(renderAimAngle) < 0;
 
       // Authentic Nuclear Throne weapon holding with separated Steroids dual-wield anchors:
       // - Melee weapons rest cocked at ±1.48 rad and snap across independently per hand!
       // - Ranged weapons kick cleanly along recoil vector with upward barrel tilt.
-      const baseAnchor = this.computeHeldWeaponAnchor(player, px, py, isOffhand, isMelee ? 0 : kick);
-      let drawAngle = player.aimAngle;
+      const baseAnchor = this.computeHeldWeaponAnchor(
+        player,
+        px,
+        py,
+        isOffhand,
+        isMelee ? 0 : kick,
+        renderAimAngle,
+        renderFacing,
+      );
+      let drawAngle = renderAimAngle;
       let anchorX = baseAnchor.x;
       let anchorY = baseAnchor.y;
       let wepFlipY = flipY;
@@ -3317,15 +3636,17 @@ export class GameRenderer {
         const side: 1 | -1 = slot.meleeSwingSide ?? this.meleeSwingSides[slotIdx];
         const swingAnim = this.meleeSwingAnims[slotIdx];
         const swingSweep = (1 - swingAnim * 1.15) * 1.48 * side;
-        drawAngle = player.aimAngle + swingSweep;
-        anchorX = baseAnchor.x + Math.cos(player.aimAngle) * (2 + swingAnim * 3);
-        anchorY = baseAnchor.y + Math.sin(player.aimAngle) * (2 + swingAnim * 3);
+        drawAngle = renderAimAngle + swingSweep;
+        anchorX = baseAnchor.x + Math.cos(renderAimAngle) * (2 + swingAnim * 3);
+        anchorY = baseAnchor.y + Math.sin(renderAimAngle) * (2 + swingAnim * 3);
         wepFlipY = side < 0;
       } else {
         // Snappy upward recoil flip on firing (classic Vlambeer gun feel!)
         const recoilTilt = kick > 0 ? (flipY ? 1 : -1) * Math.min(0.28, kick * 0.032) : 0;
-        drawAngle = player.aimAngle + recoilTilt;
+        drawAngle = renderAimAngle + recoilTilt;
       }
+      anchorX = this.snapCoord(anchorX, pixelSnap, activeScale);
+      anchorY = this.snapCoord(anchorY, pixelSnap, activeScale);
 
       const drewWep = this.sprites.draw(ctx, wepSpr, anchorX, anchorY, {
         frame: 0,
@@ -3335,7 +3656,7 @@ export class GameRenderer {
       });
       if (!drewWep) {
         ctx.save();
-        ctx.translate(Math.round(anchorX), Math.round(anchorY));
+        ctx.translate(pixelSnap ? Math.round(anchorX) : anchorX, pixelSnap ? Math.round(anchorY) : anchorY);
         ctx.rotate(drawAngle);
         ctx.fillStyle = '#141018';
         ctx.fillRect(0, -2, 11, 5);
@@ -3378,8 +3699,8 @@ export class GameRenderer {
     // Floating Crown behind player
     if (state.crown !== 'none' && player.alive) {
       const crownDef = this.data.getCrown(state.crown);
-      const cx = px - player.facing * 7;
-      const cy = py - 8 + Math.sin(state.tick * 0.2) * 1.5;
+      const cx = this.snapCoord(px - renderFacing * 7, pixelSnap, activeScale);
+      const cy = this.snapCoord(py - 8 + Math.sin((state.tick + (pixelSnap ? 0 : alpha)) * 0.2) * 1.5, pixelSnap, activeScale);
       this.sprites.draw(ctx, moving ? crownDef.spriteWalk : crownDef.spriteIdle, cx, cy, {
         frame: Math.floor(state.tick * 0.2),
         pixelSnap,
@@ -3397,7 +3718,7 @@ export class GameRenderer {
       player.iframes > 0 && player.hurtFlashTicks === 0 && Math.floor(player.iframes / 2) % 2 === 0
         ? 0.55
         : 1;
-    const rollRotation = player.rolling ? (state.tick * 0.65 * player.facing) : 0;
+    const rollRotation = player.rolling ? (state.tick + (pixelSnap ? 0 : alpha)) * 0.65 * renderFacing : 0;
     const playerWhiteFlash = player.hurtFlashTicks >= 3 && !hasNativeHurtSprite;
     const playerScaleX = 1;
     const playerScaleY = 1;
@@ -3439,7 +3760,7 @@ export class GameRenderer {
 
     const drewPlayer = this.sprites.draw(ctx, charSprite, px, py, {
       frame: playerFrame,
-      flipX: player.facing === -1,
+      flipX: renderFacing === -1,
       scaleX: playerScaleX,
       scaleY: playerScaleY,
       rotation: rollRotation,
@@ -3449,8 +3770,8 @@ export class GameRenderer {
     });
 
     if (!drewPlayer) {
-      const x = Math.round(px);
-      const y = Math.round(py);
+      const x = pixelSnap ? Math.round(px) : px;
+      const y = pixelSnap ? Math.round(py) : py;
       ctx.fillStyle = '#141018';
       ctx.fillRect(x - 6, y - 6, 12, 12);
       ctx.fillStyle = player.hurtFlashTicks > 0 ? '#ffffff' : '#52d67a';
@@ -4722,11 +5043,14 @@ export class GameRenderer {
 
       if (desiredLen > 0 && trailColor) {
         const len = Math.min(desiredLen, spd * ageTicks);
-        const tailX = px - dirX * len;
-        const tailY = py - dirY * len;
         ctx.save();
         ctx.fillStyle = trailColor;
-        drawPixelLine(ctx, tailX, tailY, px, py, trailWidth);
+        if (pixelSnap) {
+          drawPixelLine(ctx, px - dirX * len, py - dirY * len, px, py, trailWidth);
+        } else {
+          ctx.translate(px, py);
+          drawPixelLine(ctx, -dirX * len, -dirY * len, 0, 0, trailWidth);
+        }
         ctx.restore();
       }
     }
@@ -4752,12 +5076,14 @@ export class GameRenderer {
       : false;
 
     if (!drew) {
-      const x = Math.round(px);
-      const y = Math.round(py);
       const r = Math.max(2, Math.round(proj.radius));
+      ctx.save();
+      const x = pixelSnap ? Math.round(px) : px;
+      const y = pixelSnap ? Math.round(py) : py;
+      ctx.translate(x, y);
       // Crisp 1px dark outer pixel disc contour so every projectile pops on bright & dark floors alike
       ctx.fillStyle = '#0c0712';
-      drawPixelDisc(ctx, x, y, r + 1);
+      drawPixelDisc(ctx, 0, 0, r + 1);
       ctx.fillStyle =
         proj.team === 'enemy'
           ? '#ff3847'
@@ -4768,9 +5094,10 @@ export class GameRenderer {
               : proj.kind === 'bolt' || proj.kind === 'seeking_bolt'
                 ? '#78ff84'
                 : '#ffcf4d';
-      drawPixelDisc(ctx, x, y, r);
+      drawPixelDisc(ctx, 0, 0, r);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(x - 1, y - 1, 2, 2);
+      ctx.fillRect(-1, -1, 2, 2);
+      ctx.restore();
     }
   }
 
@@ -5259,10 +5586,14 @@ export class GameRenderer {
     color: string,
     lifeFrac: number,
     alpha: number,
+    pixelSnap: boolean = true,
   ): void {
-    const ix = Math.round(x);
-    const iy = Math.round(y);
+    const ix = pixelSnap ? Math.round(x) : 0;
+    const iy = pixelSnap ? Math.round(y) : 0;
     ctx.save();
+    if (!pixelSnap) {
+      ctx.translate(x, y);
+    }
     if (kind === 'explosion') {
       const seed = (ix * 17 + iy * 31) & 255;
       const baseR = Math.max(2, Math.min(7, Math.round(size * 0.48)));
@@ -5400,14 +5731,19 @@ export class GameRenderer {
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
     state: SimState,
     pixelSnap: boolean,
+    interpAlpha: number = 1,
+    activeScale: number = 1,
   ): void {
-    // Sim-owned particles
+    // Sim-owned particles (interpolated via pre-tick snapshot map)
     for (let i = 0; i < state.particles.length; i++) {
       const p = state.particles[i]!;
+      const rawPos = this.getInterpolatedParticlePos(state, p, interpAlpha);
+      const px = this.snapCoord(rawPos.x, pixelSnap, activeScale);
+      const py = this.snapCoord(rawPos.y, pixelSnap, activeScale);
       const lifeFrac = p.maxLifeTicks > 0 ? Math.max(0, p.lifeTicks / p.maxLifeTicks) : 1;
       const alpha = Math.max(0, Math.min(1, p.alpha * lifeFrac));
       if (p.kind === 'beam_warn') {
-        this.drawBeamWarnParticle(ctx, p.x, p.y, lifeFrac);
+        this.drawBeamWarnParticle(ctx, px, py, lifeFrac);
         continue;
       }
       const sprName = this.resolveParticleSpriteName(p.kind, p.sprite);
@@ -5421,18 +5757,20 @@ export class GameRenderer {
           p.kind === 'portal_clear' ||
           p.kind === 'popo_explo' ||
           p.kind === 'trap_fire';
-        this.sprites.draw(ctx, sprName, p.x, p.y, { frame, alpha: opaqueVfx ? 1 : alpha, pixelSnap });
+        this.sprites.draw(ctx, sprName, px, py, { frame, alpha: opaqueVfx ? 1 : alpha, pixelSnap });
       } else {
-        this.drawCrispParticle(ctx, p.kind, p.x, p.y, p.size, p.color, lifeFrac, alpha);
+        this.drawCrispParticle(ctx, p.kind, px, py, p.size, p.color, lifeFrac, alpha, pixelSnap);
       }
     }
 
-    // Event-spawned transient particles
+    // Event-spawned transient particles (integrated every presentation frame via renderDt)
     for (let i = 0; i < this.transientParticles.length; i++) {
       const p = this.transientParticles[i]!;
+      const px = this.snapCoord(p.x, pixelSnap, activeScale);
+      const py = this.snapCoord(p.y, pixelSnap, activeScale);
       const lifeFrac = p.maxLife > 0 ? Math.max(0, p.life / p.maxLife) : 1;
       if (p.kind === 'beam_warn') {
-        this.drawBeamWarnParticle(ctx, p.x, p.y, lifeFrac);
+        this.drawBeamWarnParticle(ctx, px, py, lifeFrac);
         continue;
       }
       const sprName = this.resolveParticleSpriteName(p.kind, p.sprite);
@@ -5446,9 +5784,9 @@ export class GameRenderer {
           p.kind === 'portal_clear' ||
           p.kind === 'popo_explo' ||
           p.kind === 'trap_fire';
-        this.sprites.draw(ctx, sprName, p.x, p.y, { frame, alpha: opaqueVfx ? 1 : lifeFrac, pixelSnap });
+        this.sprites.draw(ctx, sprName, px, py, { frame, alpha: opaqueVfx ? 1 : lifeFrac, pixelSnap });
       } else {
-        this.drawCrispParticle(ctx, p.kind, p.x, p.y, p.size, p.color, lifeFrac, lifeFrac);
+        this.drawCrispParticle(ctx, p.kind, px, py, p.size, p.color, lifeFrac, lifeFrac, pixelSnap);
       }
     }
   }
@@ -5473,17 +5811,19 @@ export class GameRenderer {
       return;
     }
 
-    // Strictly clamp below top HUD boxes & low-ammo row (screen y >= 48 with bottom baseline), dodge crosshair, and separate colliding labels cleanly
+    // Strictly clamp below top HUD boxes & low-ammo row (screen y >= 48 with bottom baseline),
+    // horizontally clamp measured outlined text within [viewLeft + 4, viewLeft + viewW - textW - 4],
+    // dodge crosshair, and separate colliding labels cleanly.
     const minWorldY = viewTop + 48;
-    const minWorldX = viewLeft + 24;
-    const maxWorldX = viewLeft + viewW - 24;
     const placed: Array<{ x: number; y: number; halfW: number }> = [];
 
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const ft = this.floatingTexts[i]!;
       const alpha = Math.min(1, (ft.life / Math.max(1, ft.maxLife)) * 1.4);
-      const halfW = Math.max(10, ft.text.length * (ft.font === 'fntM1' ? 3.2 : 2.6));
-      const drawX = Math.max(minWorldX, Math.min(maxWorldX, ft.x));
+      const measuredW = this.fonts.measure(ft.text, ft.font).width;
+      const outlinedW = Math.ceil(measuredW) + 3; // +2px 1px left/right outline + 1px sub-pixel round cushion
+      const halfW = Math.max(10, outlinedW * 0.5);
+      const drawX = clampCenteredLabelX(ft.x, outlinedW, viewLeft, viewW, 4);
       let drawY = Math.max(minWorldY, ft.y);
 
       // Keep LOW AMMO / pickup callouts cleanly clear of the aiming reticle
@@ -5537,7 +5877,9 @@ export class GameRenderer {
     playerX: number,
     playerY: number,
     inputMode: RenderInputDeviceMode = 'kbm',
+    viewLeft: number = 0,
     viewTop: number = 0,
+    viewW: number = this.logicalWidth,
     gamepadFamily: GamepadFamily = 'generic',
   ): void {
     if (!state.player.alive || state.phase !== 'playing') return;
@@ -5567,8 +5909,9 @@ export class GameRenderer {
     const measured = this.fonts.measure(fullText, 'fntSmall');
     const pillW = measured.width + 6;
     const pillH = 9;
-    // Positioned neatly BELOW the dropped weapon so it never stacks over player head / floating callouts
-    const px = Math.round(nearest.x - pillW * 0.5);
+    // Positioned neatly BELOW the dropped weapon and horizontally clamped inside viewport margins
+    const clampedCenterX = clampCenteredLabelX(nearest.x, pillW, viewLeft, viewW, 4);
+    const px = Math.round(clampedCenterX - pillW * 0.5);
     const py = Math.max(Math.round(viewTop + 42), Math.round(nearest.y + 8));
     ctx.save();
     ctx.fillStyle = 'rgba(10, 8, 16, 0.82)';
@@ -5580,7 +5923,7 @@ export class GameRenderer {
     ctx.fillRect(px, py, 1, pillH);
     ctx.fillRect(px + pillW - 1, py, 1, pillH);
     ctx.restore();
-    this.fonts.draw(ctx, fullText, nearest.x, py + 2, 'fntSmall', {
+    this.fonts.draw(ctx, fullText, px + pillW * 0.5, py + 2, 'fntSmall', {
       align: 'center',
       baseline: 'top',
       outline: false,
@@ -5598,7 +5941,9 @@ export class GameRenderer {
     playerX: number,
     playerY: number,
     inputMode: RenderInputDeviceMode = 'kbm',
+    viewLeft: number = 0,
     viewTop: number = 0,
+    viewW: number = this.logicalWidth,
     gamepadFamily: GamepadFamily = 'generic',
   ): void {
     if (!state.player.alive || state.phase !== 'playing') return;
@@ -5631,7 +5976,8 @@ export class GameRenderer {
     const pillW = measured.width + 8;
     const pillH = 10;
     const bob = Math.round(Math.sin(this.renderTimeSec * 5.5) * 1.2);
-    const px = Math.round(nearest.x - pillW * 0.5);
+    const clampedCenterX = clampCenteredLabelX(nearest.x, pillW, viewLeft, viewW, 4);
+    const px = Math.round(clampedCenterX - pillW * 0.5);
     const py = Math.max(
       Math.round(viewTop + 42),
       Math.round(nearest.y - Math.max(16, nearest.radius + 8) - pillH + bob),
@@ -5647,7 +5993,7 @@ export class GameRenderer {
     ctx.fillRect(px + pillW - 1, py, 1, pillH);
     ctx.restore();
 
-    this.fonts.draw(ctx, fullText, nearest.x, py + 2, 'fntSmall', {
+    this.fonts.draw(ctx, fullText, px + pillW * 0.5, py + 2, 'fntSmall', {
       align: 'center',
       baseline: 'top',
       outline: false,
@@ -5663,36 +6009,38 @@ export class GameRenderer {
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
     screenX: number,
     screenY: number,
+    pixelSnap: boolean = true,
   ): void {
-    const sx = Math.round(screenX);
-    const sy = Math.round(screenY);
+    const sx = pixelSnap ? Math.round(screenX) : screenX;
+    const sy = pixelSnap ? Math.round(screenY) : screenY;
     const r = Math.round(5 + this.crosshairRecoil * 0.45);
     const hitBoost = this.crosshairHitTicks > 0 ? 0.24 : 0;
     const baseAlpha = Math.min(0.75, 0.48 + hitBoost);
 
     ctx.save();
+    ctx.translate(sx, sy);
     // Subtle dark outer halo for contrast on bright desert/snow floors
     ctx.globalAlpha = baseAlpha * 0.55;
     ctx.fillStyle = '#0c0814';
-    drawPixelRing(ctx, sx, sy, r + 1, 1);
+    drawPixelRing(ctx, 0, 0, r + 1, 1);
 
     // Thin 1px translucent gold-white pixel ring
     ctx.globalAlpha = baseAlpha;
     ctx.fillStyle = this.crosshairHitTicks > 0 ? '#ffe047' : '#fff3cc';
-    drawPixelRing(ctx, sx, sy, r, 1);
+    drawPixelRing(ctx, 0, 0, r, 1);
 
     // Subtle short directional ticks outside the ring (N/S/E/W)
     ctx.globalAlpha = baseAlpha * 0.92;
     ctx.fillStyle = '#ffe89c';
-    ctx.fillRect(sx, sy - r - 3, 1, 2);
-    ctx.fillRect(sx, sy + r + 2, 1, 2);
-    ctx.fillRect(sx - r - 3, sy, 2, 1);
-    ctx.fillRect(sx + r + 2, sy, 2, 1);
+    ctx.fillRect(0, -r - 3, 1, 2);
+    ctx.fillRect(0, r + 2, 1, 2);
+    ctx.fillRect(-r - 3, 0, 2, 1);
+    ctx.fillRect(r + 2, 0, 2, 1);
 
     // Tiny center dot
     ctx.globalAlpha = Math.min(0.85, baseAlpha + 0.14);
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(sx, sy, 1, 1);
+    ctx.fillRect(0, 0, 1, 1);
 
     ctx.restore();
   }
@@ -5702,28 +6050,32 @@ export class GameRenderer {
     screenX: number,
     screenY: number,
     crosshairStyle: number,
+    pixelSnap: boolean = true,
   ): void {
-    const sx = Math.round(screenX);
-    const sy = Math.round(screenY);
+    const sx = pixelSnap ? Math.round(screenX) : screenX;
+    const sy = pixelSnap ? Math.round(screenY) : screenY;
     const drew = this.sprites.draw(ctx, 'sprCrosshair', sx, sy, {
       frame: Math.max(0, Math.floor(crosshairStyle)),
       scaleX: 1,
       scaleY: 1,
-      pixelSnap: true,
+      pixelSnap,
     });
     if (!drew) {
       const gap = Math.round(2 + this.crosshairRecoil * 0.6);
+      ctx.save();
+      ctx.translate(sx, sy);
       ctx.fillStyle = '#08060c';
-      ctx.fillRect(sx - 4 - gap, sy - 1, 5, 3);
-      ctx.fillRect(sx + gap, sy - 1, 5, 3);
-      ctx.fillRect(sx - 1, sy - 4 - gap, 3, 5);
-      ctx.fillRect(sx - 1, sy + gap, 3, 5);
+      ctx.fillRect(-4 - gap, -1, 5, 3);
+      ctx.fillRect(gap, -1, 5, 3);
+      ctx.fillRect(-1, -4 - gap, 3, 5);
+      ctx.fillRect(-1, gap, 3, 5);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(sx - 3 - gap, sy, 3, 1);
-      ctx.fillRect(sx + 1 + gap, sy, 3, 1);
-      ctx.fillRect(sx, sy - 3 - gap, 1, 3);
-      ctx.fillRect(sx, sy + 1 + gap, 1, 3);
-      ctx.fillRect(sx, sy, 1, 1);
+      ctx.fillRect(-3 - gap, 0, 3, 1);
+      ctx.fillRect(1 + gap, 0, 3, 1);
+      ctx.fillRect(0, -3 - gap, 1, 3);
+      ctx.fillRect(0, 1 + gap, 1, 3);
+      ctx.fillRect(0, 0, 1, 1);
+      ctx.restore();
     }
 
     // Crisp 1x pixel-stepped diagonal hit-confirm ticks around crosshair when shots land!
@@ -5732,12 +6084,13 @@ export class GameRenderer {
       const dist = Math.round(4 + (1 - frac) * 2);
       const col = this.crosshairHitCrit ? '#ffe047' : '#ffffff';
       ctx.save();
+      ctx.translate(sx, sy);
       ctx.globalAlpha = 1;
       for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
         ctx.fillStyle = '#0c0812';
-        drawPixelLine(ctx, sx + dx * dist, sy + dy * dist, sx + dx * (dist + 3), sy + dy * (dist + 3), 3);
+        drawPixelLine(ctx, dx * dist, dy * dist, dx * (dist + 3), dy * (dist + 3), 3);
         ctx.fillStyle = col;
-        drawPixelLine(ctx, sx + dx * dist, sy + dy * dist, sx + dx * (dist + 3), sy + dy * (dist + 3), 1);
+        drawPixelLine(ctx, dx * dist, dy * dist, dx * (dist + 3), dy * (dist + 3), 1);
       }
       ctx.restore();
     }

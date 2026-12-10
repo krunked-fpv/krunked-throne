@@ -1664,7 +1664,7 @@ export interface MenuRenderContext {
 export type OptionsTab = 'general' | 'controls' | 'keybinds';
 
 const OPTIONS_TABS: readonly OptionsTab[] = ['general', 'controls', 'keybinds'];
-const GENERAL_OPTION_COUNT = 11; // 10 video/audio settings + UNLOCK ALL
+const GENERAL_OPTION_COUNT = 12; // 11 video/audio settings + UNLOCK ALL
 const CONTROLS_OPTION_COUNT = 4;
 const KEYBINDS_OPTION_COUNT = 9; // 8 keybinds + reset defaults
 const BASE_CAMPFIRE_ACTION_COUNT = 5; // skin, crown, gold, go, back (+ optional 5=hard_mode)
@@ -2814,6 +2814,13 @@ export class MenuSystem {
         } else if (this.focusedIndex === 10) {
           actions.push({ type: 'set_unlock_all', enabled: !save.unlockAll });
           actions.push({ type: 'ui_sfx', sound: 'sndClick' });
+        } else if (this.focusedIndex === 11) {
+          const curSmooth = save.render.smoothInterpolation !== false && !save.render.pixelSnap;
+          actions.push({
+            type: 'update_render',
+            partial: { smoothInterpolation: !curSmooth, pixelSnap: curSmooth },
+          });
+          actions.push({ type: 'ui_sfx', sound: 'sndClick' });
         }
       }
 
@@ -2838,6 +2845,12 @@ export class MenuSystem {
           actions.push({ type: 'update_audio', partial: { muted: !save.audio.muted } });
         } else if (this.focusedIndex === 10) {
           actions.push({ type: 'set_unlock_all', enabled: !save.unlockAll });
+        } else if (this.focusedIndex === 11) {
+          const curSmooth = save.render.smoothInterpolation !== false && !save.render.pixelSnap;
+          actions.push({
+            type: 'update_render',
+            partial: { smoothInterpolation: !curSmooth, pixelSnap: curSmooth },
+          });
         }
         actions.push({ type: 'ui_sfx', sound: 'sndClick' });
       }
@@ -5407,8 +5420,8 @@ export class MenuSystem {
     let y = 44;
 
     if (this.optionsTab === 'general') {
-      y = 42;
-      const rowStep = 15;
+      y = 40;
+      const rowStep = 14;
 
       // 0: ASPECT RATIO
       this.drawSettingsToggleRow(
@@ -5588,6 +5601,25 @@ export class MenuSystem {
         save.unlockAll ? '@gON' : 'OFF',
         () => ({ type: 'set_unlock_all', enabled: !save.unlockAll }),
         { focused: this.focusedIndex === 10 },
+      );
+      y += rowStep;
+
+      // 11: SMOOTH INTERPOLATION (sub-tick 60/120 Hz sub-texel glide; defaulted ON)
+      const smoothOn = save.render.smoothInterpolation !== false && !save.render.pixelSnap;
+      this.drawSettingsToggleRow(
+        ctx,
+        'opt_smooth_interp',
+        colLeft,
+        colVal,
+        y,
+        colSpan,
+        'SMOOTH MOTION',
+        smoothOn ? '@gON' : 'OFF',
+        () => ({
+          type: 'update_render',
+          partial: { smoothInterpolation: !smoothOn, pixelSnap: smoothOn },
+        }),
+        { focused: this.focusedIndex === 11 },
       );
 
       const genFooter =

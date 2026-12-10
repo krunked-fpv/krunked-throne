@@ -484,6 +484,7 @@ export class LightingPass {
     playerY: number,
     interpAlpha: number = 1,
     extraLights?: readonly DynamicLight[],
+    viewOverride?: { left: number; top: number },
   ): void {
     const darkness = Math.max(0, Math.min(1, state.map.darkness));
     const isHardDark =
@@ -492,9 +493,14 @@ export class LightingPass {
 
     const w = camera.viewportWidth;
     const h = camera.viewportHeight;
-    const view = camera.getViewOrigin();
-    const lScale = 1;
-    const lctx = this.ensureSurface(w * lScale, h * lScale);
+    const view = viewOverride ?? camera.getViewOrigin();
+    const surfW = w + 2;
+    const surfH = h + 2;
+    const anchorX = Math.floor(view.left) - 1;
+    const anchorY = Math.floor(view.top) - 1;
+    const blitX = anchorX - view.left;
+    const blitY = anchorY - view.top;
+    const lctx = this.ensureSurface(surfW, surfH);
     if (!lctx || !this.canvas) return;
 
     const lights = this.collectLights(state, playerX, playerY, interpAlpha, extraLights);
@@ -511,9 +517,9 @@ export class LightingPass {
     // ------------------------------------------------------------------------
     lctx.globalCompositeOperation = 'source-over';
     lctx.globalAlpha = 1;
-    lctx.clearRect(0, 0, w, h);
+    lctx.clearRect(0, 0, surfW, surfH);
     lctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-    lctx.fillRect(0, 0, w, h);
+    lctx.fillRect(0, 0, surfW, surfH);
 
     lctx.globalCompositeOperation = 'destination-out';
     lctx.fillStyle = '#000000';
@@ -522,21 +528,21 @@ export class LightingPass {
       const l = lights[i]!;
       const r = Math.round(l.innerRadius ?? 0);
       if (r <= 0) continue;
-      const scrX = Math.round(l.x - view.left);
-      const scrY = Math.round(l.y - view.top);
-      if (scrX + r < 0 || scrX - r > w || scrY + r < 0 || scrY - r > h) continue;
+      const scrX = Math.round(l.x - anchorX);
+      const scrY = Math.round(l.y - anchorY);
+      if (scrX + r < 0 || scrX - r > surfW || scrY + r < 0 || scrY - r > surfH) continue;
       fillPixelDisc(lctx, scrX, scrY, r);
     }
-    mainCtx.drawImage(this.canvas, 0, 0, w, h, 0, 0, w, h);
+    mainCtx.drawImage(this.canvas, 0, 0, surfW, surfH, blitX, blitY, surfW, surfH);
 
     // ------------------------------------------------------------------------
     // PASS B: Outer 100% Pitch-Black (#000000) Mask with crisp outer visibility holes
     // ------------------------------------------------------------------------
     lctx.globalCompositeOperation = 'source-over';
     lctx.globalAlpha = 1;
-    lctx.clearRect(0, 0, w, h);
+    lctx.clearRect(0, 0, surfW, surfH);
     lctx.fillStyle = '#000000';
-    lctx.fillRect(0, 0, w, h);
+    lctx.fillRect(0, 0, surfW, surfH);
 
     lctx.globalCompositeOperation = 'destination-out';
     lctx.fillStyle = '#000000';
@@ -545,14 +551,14 @@ export class LightingPass {
       const l = lights[i]!;
       const r = Math.round(l.radius);
       if (r <= 0) continue;
-      const scrX = Math.round(l.x - view.left);
-      const scrY = Math.round(l.y - view.top);
-      if (scrX + r < 0 || scrX - r > w || scrY + r < 0 || scrY - r > h) continue;
+      const scrX = Math.round(l.x - anchorX);
+      const scrY = Math.round(l.y - anchorY);
+      if (scrX + r < 0 || scrX - r > surfW || scrY + r < 0 || scrY - r > surfH) continue;
       fillPixelDisc(lctx, scrX, scrY, r);
     }
     lctx.globalCompositeOperation = 'source-over';
     lctx.restore();
 
-    mainCtx.drawImage(this.canvas, 0, 0, w, h, 0, 0, w, h);
+    mainCtx.drawImage(this.canvas, 0, 0, surfW, surfH, blitX, blitY, surfW, surfH);
   }
 }

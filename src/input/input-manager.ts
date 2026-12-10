@@ -155,6 +155,7 @@ export class InputManager {
   private coarseMediaQuery: MediaQueryList | null = null;
   private logicalWidth = LOGICAL_WIDTH_4_3;
   private logicalHeight = LOGICAL_HEIGHT;
+  private hasExplicitLogicalSize = false;
   private gameplayActive = false;
 
   private deviceMode: InputDeviceMode = 'kbm';
@@ -350,6 +351,7 @@ export class InputManager {
     }
     this.logicalWidth = nextW;
     this.logicalHeight = nextH;
+    this.hasExplicitLogicalSize = true;
     this.touch.setLogicalSize(this.logicalWidth, this.logicalHeight);
   }
 
@@ -381,8 +383,10 @@ export class InputManager {
   attach(canvas: HTMLCanvasElement): void {
     this.detach();
     this.canvas = canvas;
-    this.logicalWidth = canvas.width || LOGICAL_WIDTH_4_3;
-    this.logicalHeight = canvas.height || LOGICAL_HEIGHT;
+    if (!this.hasExplicitLogicalSize) {
+      this.logicalWidth = canvas.width || LOGICAL_WIDTH_4_3;
+      this.logicalHeight = canvas.height || LOGICAL_HEIGHT;
+    }
     this.touch.setLogicalSize(this.logicalWidth, this.logicalHeight);
     this.pointerLogicalX = this.logicalWidth * 0.5;
     this.pointerLogicalY = this.logicalHeight * 0.5;
@@ -781,9 +785,11 @@ export class InputManager {
       return { x: this.pointerLogicalX, y: this.pointerLogicalY };
     }
     const rect = this.canvas.getBoundingClientRect();
-    this.logicalWidth = this.canvas.width || this.logicalWidth;
-    this.logicalHeight = this.canvas.height || this.logicalHeight;
-    this.touch.setLogicalSize(this.logicalWidth, this.logicalHeight);
+    if (!this.hasExplicitLogicalSize) {
+      this.logicalWidth = this.canvas.width || this.logicalWidth;
+      this.logicalHeight = this.canvas.height || this.logicalHeight;
+      this.touch.setLogicalSize(this.logicalWidth, this.logicalHeight);
+    }
     return clientToLogicalCanvas(clientX, clientY, rect, this.logicalWidth, this.logicalHeight);
   }
 

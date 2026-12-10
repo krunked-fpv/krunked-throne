@@ -429,10 +429,18 @@ export class AudioEngine {
     const now = ctx.currentTime;
 
     const masterVol = this.settings.muted ? 0 : this.settings.masterVolume;
-    masterGain.gain.setValueAtTime(masterVol, now);
-    sfxGain.gain.setValueAtTime(this.settings.sfxVolume, now);
-    musicGain.gain.setValueAtTime(this.settings.musicVolume, now);
-    ambienceGain.gain.setValueAtTime(this.settings.ambienceVolume, now);
+    const smoothParam = (param: AudioParam, target: number): void => {
+      if (typeof param.setTargetAtTime === 'function') {
+        param.cancelScheduledValues(now);
+        param.setTargetAtTime(target, now, 0.015);
+      } else {
+        param.setValueAtTime(target, now);
+      }
+    };
+    smoothParam(masterGain.gain, masterVol);
+    smoothParam(sfxGain.gain, this.settings.sfxVolume);
+    smoothParam(musicGain.gain, this.settings.musicVolume);
+    smoothParam(ambienceGain.gain, this.settings.ambienceVolume);
   }
 
   /**

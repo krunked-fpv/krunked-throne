@@ -41,7 +41,7 @@ import {
   type GamepadDisconnectInfo,
   type RumblePreset,
 } from '@/input';
-import { GameRenderer } from '@/render';
+import { GameRenderer, isSmoothMotionEnabled } from '@/render';
 import { stepSimulation, warpToArea } from '@/sim/ai';
 import { createRunState, populateAreaEntities, spawnBossEntity } from '@/sim/entities';
 import { applyDamageToEnemy } from '@/sim/combat';
@@ -605,9 +605,10 @@ export class GameApp {
   }
 
   private applyResponsiveCanvasSize(renderSettings: RenderSettings): void {
-    this.renderer.applyCanvasSize(this.canvas, renderSettings);
-    if (typeof window === 'undefined') return;
-    const { width: targetW, height: targetH } = this.renderer.getLogicalSize();
+    if (typeof window === 'undefined') {
+      this.renderer.applyCanvasSize(this.canvas, renderSettings);
+      return;
+    }
     const vv = window.visualViewport;
     let availW = Math.max(1, Math.floor(vv ? vv.width : window.innerWidth));
     let availH = Math.max(1, Math.floor(vv ? vv.height : window.innerHeight));
@@ -625,6 +626,8 @@ export class GameApp {
       if (innerH > 0) availH = Math.min(availH, innerH);
     }
 
+    this.renderer.applyCanvasSize(this.canvas, renderSettings, { width: availW, height: availH });
+    const { width: targetW, height: targetH } = this.renderer.getLogicalSize();
     const curW = parseFloat(this.canvas.style.width) || targetW;
     const curH = parseFloat(this.canvas.style.height) || targetH;
     if (curW > availW || curH > availH) {
@@ -745,7 +748,11 @@ export class GameApp {
 
   private consumeRenderSlot(dt: number, targetFps: TargetFps, force: boolean = false): boolean {
     const renderPeriod = 1 / targetFps;
-    const tolerance = Math.min(0.002, renderPeriod * 0.12);
+    // Allow generous jitter tolerance at 120 Hz so normal 7–9.5 ms rAF cadence never skips alternate frames
+    const tolerance =
+      targetFps >= 120
+        ? Math.min(0.0025, renderPeriod * 0.28)
+        : Math.min(0.002, renderPeriod * 0.12);
     this.renderAccumulator += dt;
 
     if (force || !this.hasRenderedFirstFrame || this.renderAccumulator + tolerance >= renderPeriod) {
@@ -865,17 +872,18 @@ export class GameApp {
         }
         const renderDt = this.presentationDt;
         this.presentationDt = 0;
+        const smoothMotion = isSmoothMotionEnabled(save.render);
         const interpAlpha =
           targetFps === 30 ? 1 : Math.max(0, Math.min(1, this.simAccumulator / SIM_DT));
 
         this.input.updatePresentation(renderDt);
-        const p = this.simState.player;
-        const interpPlayerX = p.prevX + (p.x - p.prevX) * interpAlpha;
-        const interpPlayerY = p.prevY + (p.y - p.prevY) * interpAlpha;
+        const cam = this.renderer.getCamera();
+        cam.pixelSnap = !smoothMotion;
+        const interpPlayer = this.renderer.getInterpolatedPlayerPos(this.simState, interpAlpha);
         const aimWorld = this.input.updatePresentationAim(
-          this.renderer.getCamera(),
-          interpPlayerX,
-          interpPlayerY,
+          cam,
+          interpPlayer.x,
+          interpPlayer.y,
           { enemies: this.simState.enemies, map: this.simState.map },
         );
         const pointer = this.input.getPointerLogical();
@@ -1227,6 +1235,17 @@ export class GameApp {
       pr.prevX = pr.x;
       pr.prevY = pr.y;
     }
+    for (let i = 0; i < st.pickups.length; i++) {
+      const pk = st.pickups[i]!;
+      pk.prevX = pk.x;
+      pk.prevY = pk.y;
+    }
+    for (let i = 0; i < st.corpses.length; i++) {
+      const c = st.corpses[i]!;
+      c.prevX = c.x;
+      c.prevY = c.y;
+    }
+    this.renderer.clearTickSnapshot();
     this.renderer.invalidateFloor();
     this.renderer.getCamera().snapTo(st.player.x, st.player.y);
   }
@@ -1320,6 +1339,7 @@ export class GameApp {
 
   private runSingleSimTick(inputFrame: InputFrame): void {
     if (!this.simState) return;
+    this.renderer.captureTickSnapshot(this.simState);
     stepSimulation(this.simState, inputFrame);
     // Sync phase -> screen first so flushSimEvents / syncMusicRouting never double-route stale playing music
     this.syncScreenWithSimPhase();
@@ -2215,6 +2235,8 @@ export class GameApp {
           touchOverlayVisible: this.input.isTouchOverlayVisible(),
         };
       },
+
+      getRenderSample: () => this.renderer.getLastRenderSample(),
 
       getStateHash: (): string => {
         return this.simState ? hashSimState(this.simState) : 'no-sim';

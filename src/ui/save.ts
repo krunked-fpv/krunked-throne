@@ -238,10 +238,11 @@ export function createDefaultSaveData(): SaveData {
       widescreen: false,
       targetFps: 120,
       classic30Fps: false,
+      smoothInterpolation: true,
       screenShakeScale: 1,
       crosshairStyle: 0,
       showFps: false,
-      pixelSnap: true,
+      pixelSnap: false,
     },
     keybinds: { ...DEFAULT_KEYBINDINGS },
     controls: { ...DEFAULT_CONTROL_SETTINGS },
@@ -369,6 +370,15 @@ export function validateSaveData(raw: unknown): SaveData {
       ? (renderRaw.classic30Fps ? 30 : 120)
       : def.render.targetFps;
 
+  const smoothInterpolation =
+    renderRaw.smoothInterpolation !== undefined
+      ? boolVal(renderRaw.smoothInterpolation, def.render.smoothInterpolation !== false)
+      : true;
+  const pixelSnap =
+    renderRaw.smoothInterpolation !== undefined
+      ? boolVal(renderRaw.pixelSnap, !smoothInterpolation)
+      : false;
+
   return {
     version: SAVE_SCHEMA_VERSION,
     selectedMutant: isMutantId(obj.selectedMutant) ? obj.selectedMutant : def.selectedMutant,
@@ -392,10 +402,11 @@ export function validateSaveData(raw: unknown): SaveData {
       widescreen: boolVal(renderRaw.widescreen, def.render.widescreen),
       targetFps,
       classic30Fps: targetFps === 30,
+      smoothInterpolation,
       screenShakeScale: clamp01(renderRaw.screenShakeScale, def.render.screenShakeScale),
       crosshairStyle: crosshairRaw,
       showFps: boolVal(renderRaw.showFps, def.render.showFps),
-      pixelSnap: boolVal(renderRaw.pixelSnap, def.render.pixelSnap),
+      pixelSnap,
     },
     keybinds: deduplicateKeybinds({
       up: keyCodeVal(kbRaw.up, def.keybinds.up),
@@ -675,17 +686,28 @@ export class SaveManager {
           : this.data.render.targetFps;
     }
 
+    let nextSmooth = this.data.render.smoothInterpolation ?? !this.data.render.pixelSnap;
+    let nextPixelSnap = this.data.render.pixelSnap;
+    if (partial.smoothInterpolation !== undefined) {
+      nextSmooth = Boolean(partial.smoothInterpolation);
+      nextPixelSnap = partial.pixelSnap !== undefined ? Boolean(partial.pixelSnap) : !nextSmooth;
+    } else if (partial.pixelSnap !== undefined) {
+      nextPixelSnap = Boolean(partial.pixelSnap);
+      nextSmooth = !nextPixelSnap;
+    }
+
     this.data.render = {
       widescreen: partial.widescreen !== undefined ? Boolean(partial.widescreen) : this.data.render.widescreen,
       targetFps: nextTargetFps,
       classic30Fps: nextTargetFps === 30,
+      smoothInterpolation: nextSmooth,
       screenShakeScale: clamp01(
         partial.screenShakeScale ?? this.data.render.screenShakeScale,
         this.data.render.screenShakeScale,
       ),
       crosshairStyle: nextCrosshair,
       showFps: partial.showFps !== undefined ? Boolean(partial.showFps) : this.data.render.showFps,
-      pixelSnap: partial.pixelSnap !== undefined ? Boolean(partial.pixelSnap) : this.data.render.pixelSnap,
+      pixelSnap: nextPixelSnap,
     };
     this.save();
     return this.data.render;

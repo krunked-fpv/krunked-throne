@@ -124,19 +124,6 @@ interface BuiltinRasterManifest {
 }
 
 /**
- * Returns true when the active Built-In fallback bundle has the static lossless RGBA8
- * raster atlas overlay loaded and bound to live texture image sources.
- */
-export function hasBuiltinRasterOverlay(bundle: AssetBundle): boolean {
-  return (
-    bundle.sourceMode === 'fallback' &&
-    bundle.manifest.textures.some(
-      (page) => page.groupName === BUILTIN_RASTER_GROUP && bundle.textures.has(page.id),
-    )
-  );
-}
-
-/**
  * Overlays static clean-room hi-bit RGBA8 raster atlas pages (`public/art/`) onto the
  * procedural fallback bundle in browser environments while preserving fallback fonts,
  * biome floors/walls, Steam custom pack precedence, and strict TPAG bounds checks.
