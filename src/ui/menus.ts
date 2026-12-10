@@ -352,7 +352,12 @@ export function drawInkSplatBanner(
       const rect = def?.frames[0];
       if (def && rect && rect.targetW > 0 && rect.targetH > 0) {
         const padX = Math.max(7, Math.round(iw * 0.19));
-        const padY = Math.max(3, Math.round(ih * 0.28));
+        const padY =
+          splatName === 'sprInkBannerRibbon'
+            ? Math.max(2, Math.round(ih * 0.16))
+            : splatName === 'sprInkBannerWide'
+              ? Math.max(2, Math.round(ih * 0.18))
+              : Math.max(3, Math.round(ih * 0.24));
         const drawW = iw + padX * 2;
         const drawH = ih + padY * 2;
         const flipX = (seed & 1) === 1;

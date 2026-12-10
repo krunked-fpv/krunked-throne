@@ -2062,7 +2062,6 @@ export class GameApp {
       prev.dispose?.();
     }
     this.renderer.setBundle(nextBundle);
-    this.applyResponsiveCanvasSize(this.saveManager.getData().render);
     this.hud.setBundle(nextBundle);
     this.menus.setBundle(nextBundle);
     // Defer track start to syncMusicRouting() below so live Built-In <-> Steam toggles never double-fetch mus/ThemeA

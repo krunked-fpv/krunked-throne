@@ -19,7 +19,7 @@ import {
   type SimState,
   type WorldMap,
 } from '@/contracts';
-import { hasBuiltinRasterOverlay, type AssetBundle } from '@/assets';
+import { type AssetBundle } from '@/assets';
 import { getGamepadGlyphs } from '@/input';
 import {
   BIOME_FALLBACK_PALETTES,
@@ -685,12 +685,11 @@ export class GameRenderer {
   private shieldDisappearTicks = 0;
   private logicalWidth = LOGICAL_WIDTH_4_3;
   private logicalHeight = LOGICAL_HEIGHT;
-  private renderScale = 1;
+  private readonly renderScale = 1;
   private renderTimeSec = 0;
 
   constructor(bundle: AssetBundle, data: UiDataProvider = DEFAULT_UI_DATA_PROVIDER) {
     this.bundle = bundle;
-    this.renderScale = hasBuiltinRasterOverlay(bundle) ? 3 : 1;
     this.data = data;
     this.glowCache = SHARED_GLOW_CACHE;
     this.sprites = new SpriteRenderer(bundle);
@@ -706,7 +705,6 @@ export class GameRenderer {
 
   setBundle(bundle: AssetBundle): void {
     this.bundle = bundle;
-    this.renderScale = hasBuiltinRasterOverlay(bundle) ? 3 : 1;
     this.sprites.setBundle(bundle);
     this.fonts.setBundle(bundle);
     this.floorBuffer.setBundle(bundle);
