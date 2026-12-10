@@ -19,7 +19,7 @@ import {
   type SimState,
   type WorldMap,
 } from '@/contracts';
-import type { AssetBundle } from '@/assets';
+import { hasBuiltinRasterOverlay, type AssetBundle } from '@/assets';
 import { getGamepadGlyphs } from '@/input';
 import {
   BIOME_FALLBACK_PALETTES,
@@ -538,6 +538,63 @@ function drawPixelDisc(
 }
 
 /**
+ * Draws an irregular, crisp pixel-stepped smoke/fire puff cluster using notched square bricks
+ * and offset satellite embers so blasts dissipate cleanly without flat grey billiard-ball circles.
+ */
+function drawPixelPuffCluster(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  outerCol: string,
+  midCol: string,
+  hiCol: string | null,
+  seed: number,
+): void {
+  const r = Math.max(1, Math.round(radius));
+  const ix = Math.round(cx);
+  const iy = Math.round(cy);
+  if (r <= 1) {
+    ctx.fillStyle = midCol;
+    ctx.fillRect(ix, iy, 2, 2);
+    return;
+  }
+  const snap = r >= 5 ? 2 : 1;
+  const qx = Math.round(ix / snap) * snap;
+  const qy = Math.round(iy / snap) * snap;
+  const core = Math.max(2, Math.round(r * 1.45));
+  const half = Math.floor(core * 0.5);
+  const jx = (seed & 1) === 0 ? 1 : -1;
+  const jy = (seed & 2) === 0 ? -1 : 1;
+
+  // Outer stepped cross-diamond silhouette (organic broken square clusters, zero hard uniform circle)
+  ctx.fillStyle = outerCol;
+  ctx.fillRect(qx - half, qy - half + 1, core, Math.max(1, core - 2));
+  ctx.fillRect(qx - half + 1, qy - half, Math.max(1, core - 2), core);
+  if (r >= 3) {
+    const sub = Math.max(2, Math.round(r * 0.85));
+    ctx.fillRect(qx - half - 1 + jx, qy + jy, sub, Math.max(2, sub - 1));
+    ctx.fillRect(qx + half - sub + 1, qy - half + 1 - jy, sub, Math.max(2, sub - 1));
+  }
+
+  // Warm/lit inner cluster shifted subtly upward-left for readable volume
+  const inSize = Math.max(1, core - 2);
+  const inHalf = Math.floor(inSize * 0.5);
+  ctx.fillStyle = midCol;
+  ctx.fillRect(qx - inHalf, qy - inHalf, inSize, inSize);
+  if (hiCol && r >= 3) {
+    const hiSize = Math.max(1, Math.floor(r * 0.55));
+    ctx.fillStyle = hiCol;
+    ctx.fillRect(qx - inHalf, qy - inHalf, hiSize, Math.max(1, hiSize - (r >= 5 ? 1 : 0)));
+  }
+  // Sparse detached 1px drifting soot/spark fleck on larger clusters
+  if (r >= 4) {
+    ctx.fillStyle = hiCol ?? outerCol;
+    ctx.fillRect(qx + jx * (half + 2), qy + jy * half, 1, 1);
+  }
+}
+
+/**
  * Draws a crisp pixel-stepped straight line (Bresenham) with optional pixel width.
  */
 function drawPixelLine(
@@ -628,11 +685,12 @@ export class GameRenderer {
   private shieldDisappearTicks = 0;
   private logicalWidth = LOGICAL_WIDTH_4_3;
   private logicalHeight = LOGICAL_HEIGHT;
-  private readonly renderScale = 1;
+  private renderScale = 1;
   private renderTimeSec = 0;
 
   constructor(bundle: AssetBundle, data: UiDataProvider = DEFAULT_UI_DATA_PROVIDER) {
     this.bundle = bundle;
+    this.renderScale = hasBuiltinRasterOverlay(bundle) ? 3 : 1;
     this.data = data;
     this.glowCache = SHARED_GLOW_CACHE;
     this.sprites = new SpriteRenderer(bundle);
@@ -648,6 +706,7 @@ export class GameRenderer {
 
   setBundle(bundle: AssetBundle): void {
     this.bundle = bundle;
+    this.renderScale = hasBuiltinRasterOverlay(bundle) ? 3 : 1;
     this.sprites.setBundle(bundle);
     this.fonts.setBundle(bundle);
     this.floorBuffer.setBundle(bundle);
@@ -1001,7 +1060,7 @@ export class GameRenderer {
               existingLevel.color = '#ffe047';
             }
           } else {
-            this.pushFloatingText(px, py - 16, label, col, 36, 'fntM1', -0.45);
+            this.pushFloatingText(px, py - 21, label, col, 36, 'fntM1', -0.45);
           }
           this.shockwaves.push({
             x: px,
@@ -1998,7 +2057,9 @@ export class GameRenderer {
     this.renderShockwaves(ctx);
     this.renderImpactStars(ctx);
     this.renderParticles(ctx, state, settings.pixelSnap);
-    this.renderFloatingTexts(ctx, state, viewLeft, viewTop, w);
+    const crossWorldX = cursorScreen ? viewLeft + cursorScreen.x : state.player.x + Math.cos(state.player.aimAngle) * 32;
+    const crossWorldY = cursorScreen ? viewTop + cursorScreen.y : state.player.y + Math.sin(state.player.aimAngle) * 32;
+    this.renderFloatingTexts(ctx, state, viewLeft, viewTop, w, crossWorldX, crossWorldY);
 
     // Nearby weapon & interactable prop prompts in world space (adaptive KBM/gamepad/touch)
     this.renderNearbyWeaponPrompt(ctx, state, playerX, playerY, inputMode, viewTop, gamepadFamily);
@@ -2082,13 +2143,29 @@ export class GameRenderer {
     const wallOutSpr = areaDef?.wallOutSprite ?? `sprWall${num}Out`;
     const wMask = this.wallRenderMask;
 
-    // Pass 2a: Crisp Nuclear Throne flat dark drop shadow strip (~5px tall) cast onto walkable floor below south faces
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
-    for (let ty = minTy; ty <= maxTy; ty++) {
-      const row = ty * map.width;
-      for (let tx = minTx; tx <= maxTx; tx++) {
-        if ((map.wallMask[row + tx]! & 16) !== 0) {
-          ctx.fillRect(tx * ts, (ty + 1) * ts, ts, 5);
+    // Pass 2a: Grounded 5px south drop shadow cast onto walkable floor below south wall faces
+    const isSteamWalls = this.bundle.sourceMode === 'steam';
+    if (isSteamWalls) {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        const row = ty * map.width;
+        for (let tx = minTx; tx <= maxTx; tx++) {
+          if ((map.wallMask[row + tx]! & 16) !== 0) {
+            ctx.fillRect(tx * ts, (ty + 1) * ts, ts, 5);
+          }
+        }
+      }
+    } else {
+      for (let ty = minTy; ty <= maxTy; ty++) {
+        const row = ty * map.width;
+        const baseY = (ty + 1) * ts;
+        for (let tx = minTx; tx <= maxTx; tx++) {
+          if ((map.wallMask[row + tx]! & 16) !== 0) {
+            ctx.fillStyle = 'rgba(10, 6, 14, 0.40)';
+            ctx.fillRect(tx * ts, baseY, ts, 3);
+            ctx.fillStyle = 'rgba(10, 6, 14, 0.20)';
+            ctx.fillRect(tx * ts, baseY + 3, ts, 2);
+          }
         }
       }
     }
@@ -2226,7 +2303,7 @@ export class GameRenderer {
         pixelSnap: true,
       });
 
-      // Built-In mode clean 1px sunlit edge highlights & crisp south cliff overhangs (NO heavy fake black frames!)
+      // Built-In mode crisp beveled sunlit top-rim highlights & grounded south cliff undercut
       if (wallKind === 1 && (!isSteam || !drewTop)) {
         const northOpen = (mask & 1) === 0;
         const eastOpen = (mask & 2) === 0;
@@ -2235,27 +2312,26 @@ export class GameRenderer {
         const notch = (tx * 7 + ty * 13) & 3;
 
         if (northOpen) {
-          ctx.fillStyle = pal.wallEdge;
+          ctx.fillStyle = 'rgba(255, 250, 232, 0.28)';
           ctx.fillRect(px, topY, ts, 1);
-          ctx.fillStyle = 'rgba(255, 250, 230, 0.16)';
-          ctx.fillRect(px + 2 + notch * 2, topY, 5, 1);
+          ctx.fillStyle = 'rgba(255, 250, 232, 0.14)';
+          ctx.fillRect(px + 2 + notch * 2, topY + 1, 6, 1);
         }
         if (westOpen) {
-          ctx.fillStyle = pal.wallEdge;
+          ctx.fillStyle = 'rgba(255, 250, 235, 0.22)';
           ctx.fillRect(px, topY, 1, ts);
         }
         if (eastOpen) {
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.20)';
+          ctx.fillStyle = 'rgba(10, 6, 14, 0.34)';
           ctx.fillRect(px + ts - 1, topY, 1, ts);
         }
         if (southOpen && (mask & 16) !== 0) {
-          // Crisp 1px sunlit cliff crest + clean cliff overhang lip above the 2.5D south face
-          ctx.fillStyle = pal.wallEdge;
+          ctx.fillStyle = 'rgba(255, 248, 224, 0.32)';
           ctx.fillRect(px, topY + ts - 2, ts, 1);
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+          ctx.fillStyle = 'rgba(10, 6, 14, 0.50)';
           ctx.fillRect(px, topY + ts - 1, ts, 1);
           ctx.fillStyle = roofColor;
-          ctx.fillRect(px + 3 + notch * 3, topY + ts - 1, 3, 1);
+          ctx.fillRect(px + 3 + notch * 3, topY + ts - 1, 2, 1);
         }
       }
     }
@@ -4705,29 +4781,20 @@ export class GameRenderer {
   ): void {
     if (this.smokePuffs.length === 0) return;
     ctx.save();
-    // Authentic Nuclear Throne pure OPAQUE crisp pixel-stepped charcoal smoke circles that shrink cleanly!
-    ctx.globalAlpha = 1;
     for (let i = 0; i < this.smokePuffs.length; i++) {
       const sp = this.smokePuffs[i]!;
       const t = 1 - Math.max(0, Math.min(1, sp.life / Math.max(1, sp.maxLife)));
-      const peakR = Math.max(2, Math.min(6, Math.round(sp.endR * 0.65)));
-      const shrink = t < 0.14 ? 0.65 + (t / 0.14) * 0.35 : Math.max(0, 1 - (t - 0.14) / 0.86);
+      const peakR = Math.max(2, Math.min(5, Math.round(sp.endR * 0.56)));
+      const shrink = t < 0.16 ? 0.65 + (t / 0.16) * 0.35 : Math.max(0, 1 - (t - 0.16) / 0.84);
       const r = Math.round(peakR * shrink);
       if (r < 1) continue;
-      const ix = Math.round(sp.x);
-      const iy = Math.round(sp.y);
-
-      // Opaque dark charcoal outer + mid-charcoal core (#28252c / #3a363c), zero blurry alpha fade!
-      ctx.fillStyle = '#28252c';
-      drawPixelDisc(ctx, ix, iy, r);
-      if (r >= 2) {
-        ctx.fillStyle = '#3a363c';
-        drawPixelDisc(ctx, ix, iy, r - 1);
-      }
-      if (r >= 3) {
-        // Subtle crisp 1px pixel swirl accent matching 06_scrapyard_3_3 / 10_frozen_5_1 smoke puffs
-        ctx.fillStyle = '#524b58';
-        ctx.fillRect(ix - 1, iy - 1, 2, 1);
+      // Stepped alpha dissipation so puff clusters drift away crisply without obscuring action
+      ctx.globalAlpha = t < 0.42 ? 0.82 : t < 0.72 ? 0.56 : 0.32;
+      const seed = (i * 13 + Math.round(sp.startR * 7)) & 255;
+      if (t < 0.28) {
+        drawPixelPuffCluster(ctx, sp.x, sp.y, r, '#4d3b38', '#786058', '#d4a678', seed);
+      } else {
+        drawPixelPuffCluster(ctx, sp.x, sp.y, r, '#3f383e', '#625960', '#968b8e', seed);
       }
     }
     ctx.restore();
@@ -4912,72 +4979,66 @@ export class GameRenderer {
       const iy = Math.round(sw.y);
 
       if (sw.isExplosion) {
-        // Authentic Nuclear Throne clustered multi-circle pixel fireballs & dark billowing charcoal smoke!
-        // (part_0 00:36, part_1 00:33, part_4 00:20 — ZERO flat concentric bullseye circles!)
-        ctx.globalAlpha = 1;
+        // Crisp pixel-stepped fiery/dust puff clusters capped cleanly so blasts pop without burying bosses
         const lowerCol = sw.color.toLowerCase();
         const isPlasma = lowerCol === '#55ff66';
         const isIdpd = lowerCol === '#4ca6ff';
         const isBlood = lowerCol === '#cc2222';
         const seed = (ix * 31 + iy * 17) & 255;
-        const lobeCount = 5;
-        const spread = Math.round(sw.endR * (0.28 + t * 0.34));
+        const effR = Math.min(26, Math.max(8, sw.endR));
+        const lobeCount = 6;
+        const spread = Math.round(effR * (0.28 + t * 0.56));
         if (t < 0.24) {
-          // Crisp solid pure-white multi-lobe impact flash
-          ctx.fillStyle = '#ffffff';
-          const flashR = Math.max(4, Math.round(sw.endR * (0.36 + t * 1.1)));
-          drawPixelDisc(ctx, ix, iy, flashR);
+          ctx.globalAlpha = 1;
+          const flashR = Math.max(3, Math.min(11, Math.round(effR * (0.34 + t * 0.62))));
+          const rimCol = isPlasma ? '#98ff98' : isIdpd ? '#9ce6ff' : isBlood ? '#ff9494' : '#ffe888';
+          drawPixelPuffCluster(ctx, ix, iy, flashR, rimCol, '#ffffff', '#ffffff', seed);
           for (let k = 0; k < lobeCount; k++) {
             const ang = (k / lobeCount) * Math.PI * 2 + (seed % 7) * 0.4;
-            const lx = Math.round(ix + Math.cos(ang) * spread * 0.72);
-            const ly = Math.round(iy + Math.sin(ang) * spread * 0.72);
-            drawPixelDisc(ctx, lx, ly, Math.max(3, Math.round(flashR * 0.62)));
+            const lx = ix + Math.cos(ang) * spread * 0.68;
+            const ly = iy + Math.sin(ang) * spread * 0.68;
+            drawPixelPuffCluster(ctx, lx, ly, Math.max(2, Math.round(flashR * 0.55)), rimCol, '#ffffff', null, seed + k);
           }
-        } else if (t < 0.56) {
-          // Clustered overlapping vibrant orange/yellow pixel fireballs + flanking charcoal smoke clouds
-          const subT = (t - 0.24) / 0.32;
-          const fireR = Math.max(3, Math.round(sw.endR * (0.56 - subT * 0.16)));
-          const outerCol = isPlasma ? '#28b848' : isIdpd ? '#2c78e8' : isBlood ? '#a81c28' : '#e85814';
-          const midCol = isPlasma ? '#78ff68' : isIdpd ? '#80d8ff' : isBlood ? '#ff4248' : '#ffb828';
-          // Outer billowing dark charcoal smoke puffs behind fireball lobes
+        } else if (t < 0.58) {
+          ctx.globalAlpha = 0.94;
+          const subT = (t - 0.24) / 0.34;
+          const fireR = Math.max(3, Math.min(9, Math.round(effR * (0.44 - subT * 0.14))));
+          const outerCol = isPlasma ? '#1f9e3e' : isIdpd ? '#1f64d6' : isBlood ? '#8f1824' : '#c83e10';
+          const midCol = isPlasma ? '#66ff62' : isIdpd ? '#68ceff' : isBlood ? '#f04048' : '#ff9c22';
+          const hiCol = isPlasma ? '#dcffc8' : isIdpd ? '#ddf8ff' : isBlood ? '#ffc0a8' : '#fff08a';
+          const sootOuter = isPlasma ? '#1c3b26' : isIdpd ? '#1a2e4a' : '#3a2d30';
+          const sootMid = isPlasma ? '#2e633c' : isIdpd ? '#2c4d78' : '#5e4948';
           for (let k = 0; k < lobeCount; k++) {
-            const ang = (k / lobeCount) * Math.PI * 2 + (seed % 11) * 0.35 + 0.3;
-            const sx = Math.round(ix + Math.cos(ang) * spread * 1.05);
-            const sy = Math.round(iy + Math.sin(ang) * spread * 1.05);
-            ctx.fillStyle = '#28252c';
-            drawPixelDisc(ctx, sx, sy, Math.max(3, Math.round(fireR * 0.66)));
+            const ang = (k / lobeCount) * Math.PI * 2 + (seed % 11) * 0.35 + 0.32;
+            const sx = ix + Math.cos(ang) * spread * 0.98;
+            const sy = iy + Math.sin(ang) * spread * 0.98;
+            drawPixelPuffCluster(ctx, sx, sy, Math.max(2, Math.round(fireR * 0.58)), sootOuter, sootMid, outerCol, seed + k * 3);
           }
-          // Overlapping hot fireball lobes
           for (let k = 0; k < lobeCount; k++) {
             const ang = (k / lobeCount) * Math.PI * 2 + (seed % 7) * 0.4;
-            const fx = Math.round(ix + Math.cos(ang) * spread * 0.62);
-            const fy = Math.round(iy + Math.sin(ang) * spread * 0.62);
-            const lr = Math.max(3, Math.round(fireR * (0.64 + ((k + seed) % 3) * 0.12)));
-            ctx.fillStyle = outerCol;
-            drawPixelDisc(ctx, fx, fy, lr);
-            ctx.fillStyle = midCol;
-            drawPixelDisc(ctx, fx, fy - 1, Math.max(2, Math.round(lr * 0.62)));
+            const fx = ix + Math.cos(ang) * spread * 0.54;
+            const fy = iy + Math.sin(ang) * spread * 0.54;
+            const lr = Math.max(2, Math.round(fireR * (0.64 + ((k + seed) % 3) * 0.12)));
+            drawPixelPuffCluster(ctx, fx, fy, lr, outerCol, midCol, subT < 0.65 ? hiCol : null, seed + k);
           }
-          ctx.fillStyle = midCol;
-          drawPixelDisc(ctx, ix, iy, Math.max(3, Math.round(fireR * 0.72)));
-          if (subT < 0.45) {
-            ctx.fillStyle = '#ffffff';
-            drawPixelDisc(ctx, ix, iy, Math.max(2, Math.round(fireR * 0.38)));
+          if (subT < 0.48) {
+            drawPixelPuffCluster(ctx, ix, iy, Math.max(2, Math.round(fireR * 0.64)), midCol, hiCol, '#ffffff', seed + 9);
           }
         } else {
-          // Shrinking opaque dark charcoal smoke cloud cluster
-          const subT = (t - 0.56) / 0.44;
-          const smokeR = Math.round(Math.max(0, sw.endR * 0.44 * (1 - subT)));
-          if (smokeR >= 2) {
+          // Dispersing wispy stepped ash & glowing spark embers that leave silhouettes crisp behind them
+          const subT = (t - 0.58) / 0.42;
+          const smokeR = Math.min(6, Math.round(Math.max(0, effR * 0.30 * (1 - subT * 0.85))));
+          const sootOuter = isPlasma ? '#1e3e29' : isIdpd ? '#1d324d' : isBlood ? '#421e24' : '#3b3034';
+          const sootMid = isPlasma ? '#346944' : isIdpd ? '#345882' : isBlood ? '#6a2e36' : '#635356';
+          const emberHi = isPlasma ? '#7cff70' : isIdpd ? '#7cd8ff' : isBlood ? '#ff6458' : '#ffa83a';
+          ctx.globalAlpha = subT < 0.45 ? 0.68 : subT < 0.78 ? 0.44 : 0.24;
+          if (smokeR >= 1) {
             for (let k = 0; k < lobeCount; k++) {
               const ang = (k / lobeCount) * Math.PI * 2 + (seed % 11) * 0.35;
-              const sx = Math.round(ix + Math.cos(ang) * spread * 0.85);
-              const sy = Math.round(iy + Math.sin(ang) * spread * 0.85);
-              const lr = Math.max(2, Math.round(smokeR * (0.72 + (k % 2) * 0.25)));
-              ctx.fillStyle = '#28252c';
-              drawPixelDisc(ctx, sx, sy, lr);
-              ctx.fillStyle = '#3a363c';
-              drawPixelDisc(ctx, sx, sy - 1, Math.max(1, lr - 2));
+              const sx = ix + Math.cos(ang) * spread * 0.96;
+              const sy = iy + Math.sin(ang) * spread * 0.96 - subT * 3;
+              const lr = Math.max(1, Math.round(smokeR * (0.68 + (k % 2) * 0.28)));
+              drawPixelPuffCluster(ctx, sx, sy, lr, sootOuter, sootMid, subT < 0.55 ? emberHi : null, seed + k * 5);
             }
           }
         }
@@ -5205,27 +5266,20 @@ export class GameRenderer {
     const iy = Math.round(y);
     ctx.save();
     if (kind === 'explosion') {
-      // Pure opaque crisp pixel-stepped explosion discs: white flash -> orange/yellow fireball -> charcoal smoke!
-      ctx.globalAlpha = 1;
-      const baseR = Math.max(2, Math.round(size * 0.55));
+      const seed = (ix * 17 + iy * 31) & 255;
+      const baseR = Math.max(2, Math.min(7, Math.round(size * 0.48)));
       if (lifeFrac > 0.72) {
-        ctx.fillStyle = '#ffffff';
-        drawPixelDisc(ctx, ix, iy, baseR);
-      } else if (lifeFrac > 0.42) {
-        const r = Math.max(2, Math.round(baseR * (0.75 + lifeFrac * 0.35)));
-        ctx.fillStyle = '#ff6818';
-        drawPixelDisc(ctx, ix, iy, r);
-        ctx.fillStyle = '#ffd838';
-        drawPixelDisc(ctx, ix, iy, Math.max(1, Math.round(r * 0.62)));
+        ctx.globalAlpha = 1;
+        drawPixelPuffCluster(ctx, ix, iy, baseR, '#ffe888', '#ffffff', '#ffffff', seed);
+      } else if (lifeFrac > 0.40) {
+        ctx.globalAlpha = 0.94;
+        const r = Math.max(2, Math.round(baseR * (0.72 + lifeFrac * 0.32)));
+        drawPixelPuffCluster(ctx, ix, iy, r, '#d94c14', '#ffb82e', '#fff08a', seed);
       } else {
-        const r = Math.round(baseR * (lifeFrac / 0.42));
+        const r = Math.round(baseR * (lifeFrac / 0.40));
         if (r >= 1) {
-          ctx.fillStyle = '#28252c';
-          drawPixelDisc(ctx, ix, iy, r);
-          if (r >= 2) {
-            ctx.fillStyle = '#3a363c';
-            drawPixelDisc(ctx, ix, iy, r - 1);
-          }
+          ctx.globalAlpha = lifeFrac > 0.2 ? 0.66 : 0.36;
+          drawPixelPuffCluster(ctx, ix, iy, r, '#3f3438', '#68585a', '#c97a42', seed);
         }
       }
     } else if (kind === 'cursed_smoke') {
@@ -5289,16 +5343,20 @@ export class GameRenderer {
       ctx.fillStyle = lifeFrac > 0.65 ? '#ffffff' : lifeFrac > 0.35 ? '#ffe848' : '#ff6818';
       drawPixelDisc(ctx, ix, iy, r);
     } else if (kind === 'smoke' || kind === 'dust') {
-      // Pure opaque shrinking charcoal pixel-stepped smoke disc
-      ctx.globalAlpha = 1;
-      const r = Math.round(Math.max(1, size * 0.55) * lifeFrac);
+      const r = Math.min(4, Math.round(Math.max(1, size * 0.46) * lifeFrac));
       if (r >= 1) {
-        ctx.fillStyle = '#28252c';
-        drawPixelDisc(ctx, ix, iy, r);
-        if (r >= 2) {
-          ctx.fillStyle = '#3a363c';
-          drawPixelDisc(ctx, ix, iy, r - 1);
-        }
+        ctx.globalAlpha = lifeFrac > 0.55 ? 0.72 : lifeFrac > 0.28 ? 0.48 : 0.26;
+        const isDust = kind === 'dust';
+        drawPixelPuffCluster(
+          ctx,
+          ix,
+          iy,
+          r,
+          isDust ? '#6b5b49' : '#3e3840',
+          isDust ? '#99846a' : '#635b64',
+          isDust ? '#c9b394' : '#948b96',
+          (ix + iy) & 255,
+        );
       }
     } else if (kind === 'laser_hit') {
       ctx.globalAlpha = 1;
@@ -5403,6 +5461,8 @@ export class GameRenderer {
     viewLeft: number,
     viewTop: number,
     viewW: number,
+    crossWorldX?: number,
+    crossWorldY?: number,
   ): void {
     // Never bleed stale combat numbers onto menu/loading screens
     if (
@@ -5415,8 +5475,8 @@ export class GameRenderer {
       return;
     }
 
-    // Strictly clamp below top HUD boxes (screen y >= 42) and separate colliding labels cleanly!
-    const minWorldY = viewTop + 42;
+    // Strictly clamp below top HUD boxes & low-ammo row (screen y >= 48 with bottom baseline), dodge crosshair, and separate colliding labels cleanly
+    const minWorldY = viewTop + 48;
     const minWorldX = viewLeft + 24;
     const maxWorldX = viewLeft + viewW - 24;
     const placed: Array<{ x: number; y: number; halfW: number }> = [];
@@ -5424,19 +5484,40 @@ export class GameRenderer {
     for (let i = 0; i < this.floatingTexts.length; i++) {
       const ft = this.floatingTexts[i]!;
       const alpha = Math.min(1, (ft.life / Math.max(1, ft.maxLife)) * 1.4);
-      const halfW = Math.max(10, ft.text.length * (ft.font === 'fntM1' ? 3 : 2.3));
+      const halfW = Math.max(10, ft.text.length * (ft.font === 'fntM1' ? 3.2 : 2.6));
       const drawX = Math.max(minWorldX, Math.min(maxWorldX, ft.x));
       let drawY = Math.max(minWorldY, ft.y);
 
-      // Push downward if two rising labels both clamp onto the top HUD ceiling simultaneously
-      for (let guard = 0; guard < 5; guard++) {
+      // Keep LOW AMMO / pickup callouts cleanly clear of the aiming reticle
+      if (
+        crossWorldX !== undefined &&
+        crossWorldY !== undefined &&
+        Math.abs(drawX - crossWorldX) < halfW + 10 &&
+        Math.abs(drawY - 4 - crossWorldY) < 12
+      ) {
+        const aboveY = crossWorldY - 13;
+        drawY = aboveY >= minWorldY ? aboveY : crossWorldY + 18;
+      }
+
+      // Separate vertically against previously placed labels (both above and clamped below HUD)
+      for (let guard = 0; guard < 6; guard++) {
         let collided = false;
         for (let j = 0; j < placed.length; j++) {
           const prev = placed[j]!;
-          if (Math.abs(prev.x - drawX) < prev.halfW + halfW + 4 && Math.abs(prev.y - drawY) < 9) {
-            drawY = prev.y + 9;
+          if (Math.abs(prev.x - drawX) < prev.halfW + halfW + 5 && Math.abs(prev.y - drawY) < 11) {
+            drawY = prev.y - 11 >= minWorldY ? prev.y - 11 : prev.y + 11;
             collided = true;
           }
+        }
+        if (
+          !collided &&
+          crossWorldX !== undefined &&
+          crossWorldY !== undefined &&
+          Math.abs(drawX - crossWorldX) < halfW + 10 &&
+          Math.abs(drawY - 4 - crossWorldY) < 12
+        ) {
+          drawY = crossWorldY + 18;
+          collided = true;
         }
         if (!collided) break;
       }

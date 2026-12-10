@@ -60,32 +60,32 @@ const BIOME_THEMES: readonly BiomeTheme[] = [
     code: 0, pattern: 'campfire',
     floorBase: '#6b5842', floorHi: '#7a664e', floorMid: '#5e4d3a', floorDark: '#4f4030', floorCrack: '#3a2e22',
     accent: '#e87828', accent2: '#7a9244',
-    wallTop: '#8c7a5c', wallTopHi: '#9e8b6c', wallTopDark: '#78674c',
-    wallBot: '#66553e', wallBotHi: '#7c694e', wallBotDark: '#4d3f2d', wallOut: '#362c1f',
+    wallTop: '#6c5a43', wallTopHi: '#7e6b51', wallTopDark: '#594a36',
+    wallBot: '#4f412f', wallBotHi: '#65543d', wallBotDark: '#392e21', wallOut: '#271f16',
   },
   {
     code: 1, pattern: 'desert',
-    // Calm flat warm ochre sand (#c0a453) + warm sandstone-taupe roof (#9b8568)
-    floorBase: '#c0a453', floorHi: '#ceb364', floorMid: '#b09344', floorDark: '#9e823a', floorCrack: '#78602c',
+    // Calm bright warm ochre sand (#c4a857) contrasting crisply against deeper weathered mesa roof (#786147)
+    floorBase: '#c4a857', floorHi: '#d2b768', floorMid: '#b49748', floorDark: '#a0843c', floorCrack: '#78602c',
     accent: '#6c8c3e', accent2: '#dfd4b8',
-    wallTop: '#9b8568', wallTopHi: '#ad9778', wallTopDark: '#867156',
-    wallBot: '#6d5b47', wallBotHi: '#847058', wallBotDark: '#584838', wallOut: '#423528',
+    wallTop: '#786147', wallTopHi: '#8f7658', wallTopDark: '#614d37',
+    wallBot: '#564534', wallBotHi: '#6e5943', wallBotDark: '#3d3024', wallOut: '#2c2219',
   },
   {
     code: 2, pattern: 'sewers',
-    // Muted mossy dark olive stone floor (#424d3b) + mossy roof (#344030) + slime drips
+    // Muted mossy dark olive stone floor (#424d3b) + deeper mossy roof (#2c3729) + slime drips
     floorBase: '#424d3b', floorHi: '#4e5b46', floorMid: '#3a4434', floorDark: '#2f382a', floorCrack: '#20271d',
     accent: '#5ec440', accent2: '#7ee058',
-    wallTop: '#344030', wallTopHi: '#41503c', wallTopDark: '#283225',
-    wallBot: '#263022', wallBotHi: '#32402d', wallBotDark: '#1d261a', wallOut: '#131a11',
+    wallTop: '#2c3729', wallTopHi: '#394735', wallTopDark: '#212a1f',
+    wallBot: '#212a1e', wallBotHi: '#2e3b2a', wallBotDark: '#171f15', wallOut: '#10160e',
   },
   {
     code: 3, pattern: 'scrapyard',
-    // Dense organic rounded rocky cobblestones (#7a6e66/#857870, crevices #544a44) + craggy slate walls (#828890)
-    floorBase: '#7a6e66', floorHi: '#857870', floorMid: '#6f645c', floorDark: '#544a44', floorCrack: '#423934',
+    // Warm weathered cobblestones (#80746b/#8b7e75) popping distinctly against moody gunmetal-slate roof (#4e5560)
+    floorBase: '#80746b', floorHi: '#8b7e75', floorMid: '#73685f', floorDark: '#574d46', floorCrack: '#423934',
     accent: '#a25c3a', accent2: '#68e830',
-    wallTop: '#828890', wallTopHi: '#989ea6', wallTopDark: '#666c74',
-    wallBot: '#646a72', wallBotHi: '#7e858e', wallBotDark: '#4a4f57', wallOut: '#353940',
+    wallTop: '#4e5560', wallTopHi: '#646d7b', wallTopDark: '#3b414a',
+    wallBot: '#3c424c', wallBotHi: '#555e6c', wallBotDark: '#2a2f37', wallOut: '#1d2128',
   },
   {
     code: 4, pattern: 'caves',
@@ -97,11 +97,11 @@ const BIOME_THEMES: readonly BiomeTheme[] = [
   },
   {
     code: 5, pattern: 'frozen',
-    // Bright crisp cool snow (#d2d6da) popping over silver-gray roof (#9da4a6) + striped sky-blue ice (#7da8c4/#a6d2ec)
-    floorBase: '#d2d6da', floorHi: '#dfe3e6', floorMid: '#c6cbd0', floorDark: '#b2b9c0', floorCrack: '#848e98',
+    // Bright crisp winter snow (#d8dde2) popping sharply over deep slate-blue roof (#627182) + sky-blue ice
+    floorBase: '#d8dde2', floorHi: '#e5eaef', floorMid: '#cbd2d8', floorDark: '#b6bfc8', floorCrack: '#848e98',
     accent: '#7da8c4', accent2: '#a6d2ec',
-    wallTop: '#9da4a6', wallTopHi: '#b4bcc0', wallTopDark: '#858e92',
-    wallBot: '#747f88', wallBotHi: '#94a0a9', wallBotDark: '#56626c', wallOut: '#424c56',
+    wallTop: '#627182', wallTopHi: '#7b8da2', wallTopDark: '#4d5b6b',
+    wallBot: '#4a5868', wallBotHi: '#687b90', wallBotDark: '#333f4d', wallOut: '#242e39',
   },
   {
     code: 6, pattern: 'labs',
@@ -113,11 +113,11 @@ const BIOME_THEMES: readonly BiomeTheme[] = [
   },
   {
     code: 7, pattern: 'palace',
-    // Charcoal/navy 16x16 diagonal diamond floor (#26262c/#1a1c22) + dusty crimson-terracotta walls (#64282c)
+    // Charcoal/navy 16x16 diagonal diamond floor (#26262c/#1a1c22) + deeper crimson-terracotta walls (#582226)
     floorBase: '#26262c', floorHi: '#2d2e36', floorMid: '#1a1c22', floorDark: '#15171c', floorCrack: '#0f1015',
     accent: '#58f048', accent2: '#d8b85c',
-    wallTop: '#64282c', wallTopHi: '#783a3e', wallTopDark: '#4f1d21',
-    wallBot: '#5c2528', wallBotHi: '#7a3e40', wallBotDark: '#40161a', wallOut: '#2b0e12',
+    wallTop: '#582226', wallTopHi: '#6e3236', wallTopDark: '#44181c',
+    wallBot: '#501f23', wallBotHi: '#6f3639', wallBotDark: '#371216', wallOut: '#240b0e',
   },
   {
     code: 100, pattern: 'vault',
@@ -764,24 +764,30 @@ function drawBiomeWallTop16(
   const buf = new PxCanvas(w, h);
   const seed = t.code * 59 + frame * 13;
 
-  // Fill with EXACT biome roof color so wall tops seamlessly blend into the continuous outer roof mass!
-  buf.rect(0, 0, w, h, t.wallTop);
+  // Leave desert/campfire/scrapyard/frozen transparent base so world-aligned stratified roof
+  // texture from `fillBiomeRoofRect` flows seamlessly through perimeter tiles with zero 16px border box!
+  const transparentOverlay =
+    t.pattern === 'desert' ||
+    t.pattern === 'campfire' ||
+    t.pattern === 'scrapyard' ||
+    t.pattern === 'frozen';
+  if (!transparentOverlay) {
+    buf.rect(0, 0, w, h, t.wallTop);
+  }
 
   if (t.pattern === 'desert' || t.pattern === 'campfire') {
-    // Warm sandstone-taupe roof (#9b8568) with organic weathered sandstone pebble nodules & micro-notches
+    // Minimal sandstone micro-chips so perimeter tiles melt seamlessly into the stratified roof mass
     for (let py = 0; py < h; py++) {
       for (let px = 0; px < w; px++) {
         const hsh = hash2d(px, py, seed);
-        if (hsh > 234) buf.set(px, py, t.wallTopHi);
-        else if (hsh < 20) buf.set(px, py, t.wallTopDark);
+        if (hsh > 252) buf.set(px, py, t.wallTopHi);
+        else if (hsh < 3) buf.set(px, py, t.wallTopDark);
       }
     }
-    // Hand-pixelled weathered sandstone surface chips along roof
-    if (frame >= 1) {
-      const cx = (frame * 5 + 1) % 12;
-      const cy = 2 + ((frame * 3) % 9);
+    if (frame === 1 || frame === 3) {
+      const cx = (frame * 5 + 2) % 11;
+      const cy = 3 + ((frame * 3) % 9);
       buf.rect(cx, cy, 3, 1, t.wallTopDark);
-      buf.rect(cx, cy - 1, 2, 1, t.wallTopHi);
     }
   } else if (t.pattern === 'oasis') {
     // Bright vibrant turquoise (#58afa9) with gentle wide diagonal sheen matching 05_oasis.png!
@@ -801,25 +807,20 @@ function drawBiomeWallTop16(
       ], { l: '#50c444', L: '#3ca838', g: '#2d8c30', d: '#1d6624' });
     }
   } else if (t.pattern === 'scrapyard') {
-    // Craggy battleship slate-gray (#828890) with jagged rocky rubble facets & cracked concrete texture (06_scrapyard_3_3.png!)
+    // Minimal concrete hairline cracks & rust pinpoints melting seamlessly into moody slate roof
     for (let py = 0; py < h; py++) {
       for (let px = 0; px < w; px++) {
-        const v = voronoi2d(px, py, 5.333, seed + 17, 3, 0.72);
-        if (v.edge < 0.14 && hash2d(px, py, seed + 3) > 105) {
-          buf.set(px, py, t.wallTopDark);
-        } else if (v.dy < -0.18 && v.edge < 0.28 && hash2d(px, py, seed + 9) > 130) {
-          buf.set(px, py, t.wallTopHi);
-        }
+        const hsh = hash2d(px, py, seed + 17);
+        if (hsh < 3) buf.set(px, py, t.wallTopDark);
+        else if (hsh > 252) buf.set(px, py, t.wallTopHi);
       }
     }
-    // Chipped concrete crack & rust scrap flecks matching 06_scrapyard_3_3.png
     const rx = (frame * 5 + 2) % 11;
     const ry = 3 + ((frame * 4) % 9);
-    buf.rect(rx, ry, 2, 2, '#9e5a3a');
-    buf.set(rx + 1, ry + 1, '#683620');
-    if (frame === 1 || frame === 3) {
-      buf.line(2, 10, 6, 12, '#585e66');
-      buf.set(3, 9, '#9da4ac');
+    if (frame === 0) {
+      buf.rect(rx, ry, 2, 1, '#6f4833');
+    } else if (frame === 2) {
+      buf.line(3, 9, 6, 11, t.wallTopDark);
     }
   } else if (t.pattern === 'caves' || t.pattern === 'cursed') {
     // True 2-tier raw amethyst rock (#7a4eb4) with crisp bumpy crystal facets (#8f66c4 / #5e3892) + glowing orange embers!
@@ -837,21 +838,17 @@ function drawBiomeWallTop16(
       buf.set(ex, ey, t.accent2);
     }
   } else if (t.pattern === 'frozen') {
-    // Cool silver-gray snow roof (#9da4a6) with fractured snow crevices & drifted ice chunks (10_frozen_5_1.png!)
+    // Minimal frost micro-ridges blending invisibly into the deep slate-blue winter roof
     for (let py = 0; py < h; py++) {
       for (let px = 0; px < w; px++) {
         const hsh = hash2d(px, py, seed);
-        if (hsh > 236) buf.set(px, py, t.wallTopHi);
-        else if (hsh < 18) buf.set(px, py, t.wallTopDark);
+        if (hsh > 252) buf.set(px, py, t.wallTopHi);
+        else if (hsh < 3) buf.set(px, py, t.wallTopDark);
       }
     }
-    if (frame === 1 || frame === 3) {
-      // Crisp small fractured snow/ice crevasse V-notch
-      const fx = frame === 1 ? 4 : 9;
-      const fy = frame === 1 ? 5 : 10;
-      buf.line(fx, fy, fx + 3, fy + 1, '#7c868e');
-      buf.line(fx + 3, fy + 1, fx + 5, fy, '#7c868e');
-      buf.line(fx + 1, fy - 1, fx + 4, fy - 1, '#bcc4c8');
+    if (frame === 1) {
+      buf.line(4, 5, 7, 6, t.wallTopDark);
+      buf.line(5, 4, 8, 4, t.wallTopHi);
     }
   } else if (t.pattern === 'jungle') {
     // DENSE BUMPY SERRATED LEAFY CANOPY PIXEL CLUSTERS (#5eb228 / #438428 / #286416) matching 11b_levelup.png!!
@@ -1185,11 +1182,66 @@ export function registerFallbackWorld(b: FallbackAtlasBuilder): void {
     b.addSprite(`sprWall${theme.code}Bot`, 16, 16, 0, 0, 4, (ctx, x, y, w, h, f) =>
       drawBiomeWallBot16(ctx, x, y, w, h, f, theme),
     );
-    // 18x18 subtle biome-matched wall base contour (ZERO harsh cartoon black frames!)
-    b.addSprite(`sprWall${theme.code}Out`, 18, 18, 1, 1, 1, (ctx, x, y, w, h) => {
+    // 22x30 organic jagged 2.5D perimeter wall fringes (orig=(3,11), 4 variants) so Desert,
+    // Scrapyard & Frozen City lose stair-stepped 16px rectangular borders via Wave 1A's hook.
+    b.addSprite(`sprWall${theme.code}Out`, 22, 30, 3, 11, 4, (ctx, x, y, w, h, f) => {
       const buf = new PxCanvas(w, h);
-      buf.rect(0, 0, w, h, theme.wallOut);
-      buf.rect(1, 1, w - 2, h - 2, theme.wallBotDark);
+      const seed = theme.code * 73 + f * 29;
+      const isArchitectural =
+        theme.pattern === 'palace' || theme.pattern === 'labs' || theme.pattern === 'hq' || theme.pattern === 'vault';
+      // Roof footprint lies at (3..18, 3..18); south vertical wall face extends down to y=26
+      const maxExt = isArchitectural ? 1 : 3;
+      const topFill = theme.wallTop;
+      const sideShade = theme.wallTopDark;
+      const hiRim = theme.wallTopHi;
+      const topEdgeRim = theme.wallBotDark;
+      const edgeRim = theme.wallOut;
+      const footCol = theme.wallBotDark;
+
+      // Top & side jagged stone/rubble/snow overhang silhouette breaking rigid 16px tile edges
+      for (let col = 2; col < w - 2; col++) {
+        const nh = hash2d(col >> 1, 1, seed);
+        const extTop = col < 4 || col >= w - 4 ? (nh % Math.max(1, maxExt)) : 1 + (nh % maxExt);
+        const yTop = Math.max(0, 3 - extTop);
+        buf.set(col, yTop, topEdgeRim);
+        for (let py = yTop + 1; py <= 3; py++) {
+          buf.set(col, py, py === yTop + 1 ? hiRim : topFill);
+        }
+      }
+      for (let row = 2; row <= 25; row++) {
+        const isLower = row >= 19;
+        const lh = hash2d(2, row >> 1, seed + 11);
+        const rh = hash2d(3, row >> 1, seed + 23);
+        const lim = isLower ? Math.min(2, maxExt) : maxExt;
+        const extL = 1 + (lh % lim);
+        const extR = 1 + (rh % lim);
+        const xL = Math.max(0, 3 - extL);
+        const xR = Math.min(w - 1, 18 + extR);
+        buf.set(xL, row, edgeRim);
+        for (let px = xL + 1; px <= 3; px++) {
+          buf.set(px, row, isLower ? footCol : px === xL + 1 ? hiRim : topFill);
+        }
+        buf.set(xR, row, edgeRim);
+        for (let px = 18; px < xR; px++) {
+          buf.set(px, row, isLower ? footCol : sideShade);
+        }
+      }
+      // Grounded ragged cliff-foot chips hugging the base of south-facing walls
+      for (let col = 2; col < w - 2; col++) {
+        const bh = hash2d(col >> 1, 4, seed + 41);
+        const extB = isArchitectural ? (bh % 2) : (bh % 3);
+        if (extB > 0) {
+          for (let py = 26; py < Math.min(h - 1, 26 + extB); py++) {
+            buf.set(col, py, footCol);
+          }
+          buf.set(col, Math.min(h - 1, 26 + extB), edgeRim);
+        }
+      }
+      // Subtle scattered corner gravel speck on organic biomes
+      if (!isArchitectural) {
+        if ((f & 1) === 0) buf.set(1, 27, edgeRim);
+        if ((f & 2) === 0) buf.set(w - 2, 26, edgeRim);
+      }
       buf.flush(ctx, x, y);
     });
     b.addAlias(`sprWall${theme.code}Trans`, `sprWall${theme.code}Bot`);

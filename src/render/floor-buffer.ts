@@ -26,22 +26,39 @@ type FloorCtx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
  * #44315e / #0d1919 under the 42% 2-tier darkness veil.
  */
 export const BIOME_ROOF_COLORS: Readonly<Record<BiomeId, string>> = {
-  desert: '#9b8568',
+  desert: '#786147',
   oasis: '#58afa9',
-  sewers: '#344030',
-  pizza_sewers: '#384434',
-  scrapyard: '#828890',
-  mansion: '#8a7e6e',
+  sewers: '#2c3729',
+  pizza_sewers: '#303b2d',
+  scrapyard: '#4e5560',
+  mansion: '#726658',
   caves: '#7a4eb4',
   cursed_caves: '#643a98',
-  frozen_city: '#9da4a6',
-  jungle: '#438428',
+  frozen_city: '#627182',
+  jungle: '#387022',
   labs: '#12333b',
-  palace: '#64282c',
-  campfire: '#8c7a5c',
-  vault: '#3d4d58',
-  hq: '#b8c2cc',
+  palace: '#582226',
+  campfire: '#6c5a43',
+  vault: '#35444f',
+  hq: '#9aa6b4',
   crib: '#64406e',
+};
+
+const BUILTIN_ROOF_STRATA: Readonly<Partial<Record<BiomeId, { dark: string; light: string; fleck?: string; bandH: number }>>> = {
+  desert: { dark: '#6e5840', light: '#80684d', fleck: '#634f39', bandH: 18 },
+  campfire: { dark: '#62523c', light: '#756249', fleck: '#564734', bandH: 18 },
+  sewers: { dark: '#263023', light: '#333f2f', fleck: '#3a4f32', bandH: 14 },
+  pizza_sewers: { dark: '#2a3427', light: '#364333', fleck: '#424b33', bandH: 14 },
+  scrapyard: { dark: '#454c56', light: '#575f6b', fleck: '#6a4b39', bandH: 16 },
+  mansion: { dark: '#685d50', light: '#7c7061', bandH: 16 },
+  caves: { dark: '#7046a6', light: '#8458be', fleck: '#5e398e', bandH: 14 },
+  cursed_caves: { dark: '#5a338a', light: '#6f43a5', bandH: 14 },
+  frozen_city: { dark: '#586778', light: '#6c7c8e', fleck: '#77889c', bandH: 18 },
+  jungle: { dark: '#30611d', light: '#417d28', fleck: '#4b8b2e', bandH: 12 },
+  palace: { dark: '#4e1e22', light: '#62272c', bandH: 14 },
+  vault: { dark: '#2e3c46', light: '#3d4d59', bandH: 18 },
+  hq: { dark: '#909caa', light: '#a4b0be', bandH: 18 },
+  crib: { dark: '#593863', light: '#6f487a', bandH: 16 },
 };
 
 /**
@@ -135,6 +152,58 @@ export function fillBiomeRoofRect(
     const firstHy = posMod(8 - wy0, 16);
     for (let dy = firstHy; dy < ih; dy += 16) {
       ctx.fillRect(ix, iy + dy, iw, 1);
+    }
+  } else if (!isSteam) {
+    // Low-contrast, world-aligned stratified stone/concrete/frost texture so Built-In roof masses
+    // read rich and grounded (zero flat untextured grey/muddy voids) while staying calmer than floors.
+    const strata = BUILTIN_ROOF_STRATA[biome];
+    if (strata) {
+      const wx0 = Math.round(worldX);
+      const wy0 = Math.round(worldY);
+      const cellW = 24;
+      const cellH = strata.bandH;
+      const gx0 = Math.floor(wx0 / cellW) - 1;
+      const gx1 = Math.floor((wx0 + iw - 1) / cellW) + 1;
+      const gy0 = Math.floor(wy0 / cellH);
+      const gy1 = Math.floor((wy0 + ih - 1) / cellH);
+      const clipRect = (rx: number, ry: number, rw: number, rh: number): void => {
+        const x1 = Math.max(wx0, rx);
+        const y1 = Math.max(wy0, ry);
+        const x2 = Math.min(wx0 + iw, rx + rw);
+        const y2 = Math.min(wy0 + ih, ry + rh);
+        if (x2 > x1 && y2 > y1) {
+          ctx.fillRect(ix + (x1 - wx0), iy + (y1 - wy0), x2 - x1, y2 - y1);
+        }
+      };
+
+      for (let gy = gy0; gy <= gy1; gy++) {
+        const baseY = gy * cellH;
+        const rowShift = (tileHash(gy, 11, 97) & 15) - 7;
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const hVal = tileHash(gx, gy, 97);
+          const baseX = gx * cellW + rowShift;
+          const stepY = baseY + (hVal % Math.max(4, cellH - 4));
+          const spanW = 10 + ((hVal >>> 4) % 15);
+          if ((hVal & 7) < 2) {
+            ctx.fillStyle = strata.dark;
+            clipRect(baseX, stepY, spanW, 2);
+            ctx.fillStyle = strata.light;
+            clipRect(baseX + 2, stepY - 1, Math.max(4, spanW - 5), 1);
+          } else if ((hVal & 7) === 3) {
+            ctx.fillStyle = strata.light;
+            clipRect(baseX + 3, stepY, Math.max(6, spanW - 4), 1);
+          }
+          const sx = baseX + ((hVal >>> 8) & 15);
+          const sy = baseY + ((hVal >>> 12) % Math.max(4, cellH - 2));
+          if ((hVal & 15) === 9) {
+            ctx.fillStyle = strata.dark;
+            clipRect(sx, sy, 4, 1);
+          } else if (strata.fleck && (hVal & 31) === 19) {
+            ctx.fillStyle = strata.fleck;
+            clipRect(sx, sy, 2, 1);
+          }
+        }
+      }
     }
   }
 }

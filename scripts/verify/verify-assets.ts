@@ -624,7 +624,104 @@ function verifyFallbackMode(manifest: AssetManifest, report: GateReport): void {
   report.checkedMusic = Object.keys(manifest.music).length;
   report.checkedAmbience = Object.keys(manifest.ambience).length;
   report.checkedFonts = validFonts;
-  report.checkedDiskFiles = 0;
+  report.checkedDiskFiles = verifyBuiltinRasterOverlay(errors);
+}
+
+function readPngHeader(filePath: string): { width: number; height: number; bitDepth: number; colorType: number } | null {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(26);
+    const bytesRead = fs.readSync(fd, buf, 0, 26, 0);
+    fs.closeSync(fd);
+    if (bytesRead < 26) return null;
+    // PNG magic signature + IHDR chunk type
+    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    for (let i = 0; i < 8; i++) {
+      if (buf[i] !== sig[i]) return null;
+    }
+    if (buf.toString('ascii', 12, 16) !== 'IHDR') return null;
+    return {
+      width: buf.readUInt32BE(16),
+      height: buf.readUInt32BE(20),
+      bitDepth: buf.readUInt8(24),
+      colorType: buf.readUInt8(25),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function verifyBuiltinRasterOverlay(errors: string[]): number {
+  const artDir = path.resolve(process.cwd(), 'public', 'art');
+  const manifestPath = path.join(artDir, 'builtin-raster-manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    return 0;
+  }
+
+  let checkedFiles = 1;
+  try {
+    const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+      version?: number;
+      textures?: Array<{ pageIndex: number; file: string; width: number; height: number }>;
+      sprites?: Record<string, { w: number; h: number; f: number[][] }>;
+    };
+    if (raw.version !== 1 || !Array.isArray(raw.textures) || raw.textures.length === 0 || !raw.sprites) {
+      errors.push('public/art/builtin-raster-manifest.json has invalid top-level schema');
+      return checkedFiles;
+    }
+
+    const texByPage = new Map<number, TexturePageDef>();
+    for (const tex of raw.textures) {
+      const pngPath = path.resolve(artDir, tex.file.replace(/^\/+/, ''));
+      const header = readPngHeader(pngPath);
+      if (!header) {
+        errors.push(`public/art/${tex.file} missing or invalid PNG header`);
+        continue;
+      }
+      checkedFiles += 1;
+      if (header.width !== tex.width || header.height !== tex.height) {
+        errors.push(
+          `public/art/${tex.file} PNG header (${header.width}x${header.height}) !== manifest (${tex.width}x${tex.height})`,
+        );
+      }
+      if (header.bitDepth !== 8 || header.colorType !== 6) {
+        errors.push(
+          `public/art/${tex.file} must be lossless RGBA8 (bitDepth=8, colorType=6), got bitDepth=${header.bitDepth}, colorType=${header.colorType}`,
+        );
+      }
+      texByPage.set(tex.pageIndex, {
+        id: tex.pageIndex,
+        groupName: 'builtin-raster',
+        file: tex.file,
+        width: header.width,
+        height: header.height,
+        embedded: false,
+      });
+    }
+
+    for (const [name, spr] of Object.entries(raw.sprites)) {
+      if (!spr || !Array.isArray(spr.f) || spr.f.length === 0) {
+        errors.push(`builtin-raster sprite "${name}" has 0 frames`);
+        continue;
+      }
+      for (let i = 0; i < spr.f.length; i++) {
+        const t = spr.f[i];
+        if (!t || t.length < 9) {
+          errors.push(`builtin-raster sprite "${name}[${i}]" tuple shorter than 9 entries`);
+          continue;
+        }
+        checkTpagInTextureBounds(
+          { textureId: t[0]!, srcX: t[1]!, srcY: t[2]!, srcW: t[3]!, srcH: t[4]! },
+          texByPage,
+          `builtin-raster.${name}[${i}]`,
+          errors,
+        );
+      }
+    }
+  } catch (err) {
+    errors.push(`Failed parsing public/art/builtin-raster-manifest.json: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return checkedFiles;
 }
 
 async function main(): Promise<void> {

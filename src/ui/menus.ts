@@ -331,11 +331,46 @@ export function drawInkSplatBanner(
   w: number,
   h: number,
   seed: number = 0,
+  sprites?: SpriteRenderer,
 ): void {
   const ix = Math.round(x);
   const iy = Math.round(y);
   const iw = Math.max(8, Math.round(w));
   const ih = Math.max(6, Math.round(h));
+
+  if (sprites) {
+    const aspect = iw / ih;
+    const preferred =
+      aspect >= 3.2 ? 'sprInkBannerWide' : aspect >= 1.75 ? 'sprInkBannerRibbon' : 'sprHudWeaponSplat';
+    const splatName = sprites.hasSprite(preferred)
+      ? preferred
+      : sprites.hasSprite('sprHudWeaponSplat')
+        ? 'sprHudWeaponSplat'
+        : null;
+    if (splatName) {
+      const def = sprites.getSprite(splatName);
+      const rect = def?.frames[0];
+      if (def && rect && rect.targetW > 0 && rect.targetH > 0) {
+        const padX = Math.max(7, Math.round(iw * 0.19));
+        const padY = Math.max(3, Math.round(ih * 0.28));
+        const drawW = iw + padX * 2;
+        const drawH = ih + padY * 2;
+        const flipX = (seed & 1) === 1;
+        const sx = drawW / rect.targetW;
+        const sy = drawH / rect.targetH;
+        const dx = flipX ? ix - padX + drawW : ix - padX;
+        sprites.draw(ctx, splatName, dx, iy - padY, {
+          frame: 0,
+          flipX,
+          scaleX: sx,
+          scaleY: sy,
+          alpha: 0.95,
+          pixelSnap: true,
+        });
+        return;
+      }
+    }
+  }
 
   const hash = (n: number): number => (Math.imul((seed + 17) ^ (n * 374761393), 668265263) >>> 0) % 100;
 
@@ -3306,7 +3341,7 @@ export class MenuSystem {
       const nudge = Math.round(Math.sin(this.renderTimeSec * 9) * 1.5);
       const ptrX = ix - 11 + nudge;
       const ptrY = iy + Math.floor(h * 0.5) - 2;
-      if (this.isSteamMode && this.sprites.hasSprite('sprMenuPointer')) {
+      if (this.sprites.hasSprite('sprMenuPointer')) {
         this.sprites.draw(ctx, 'sprMenuPointer', ptrX, ptrY, { frame: 0, pixelSnap: true });
       } else {
         ctx.fillStyle = '#09060d';
@@ -3345,8 +3380,14 @@ export class MenuSystem {
     height: number,
     timeSec: number,
   ): void {
-    // Steam bakMenu (320x240) when Steam Pack is active!
-    if (this.isSteamMode && this.sprites.hasSprite('bakMenu')) {
+    // Full-screen menu backdrop sprite (e.g., Steam 320x240 bakMenu) when available
+    const bakMenuDef = this.sprites.getSprite('bakMenu');
+    if (
+      this.sprites.hasSprite('bakMenu') &&
+      bakMenuDef !== undefined &&
+      bakMenuDef.width >= 300 &&
+      bakMenuDef.height >= 200
+    ) {
       const bx = Math.round((width - 320) * 0.5);
       // Seamless per-scanline edge extrusion left & right of 320x240 bakMenu in 16:9 (ZERO vertical seam or black sidebars!)
       if (bx > 0) {
@@ -3390,14 +3431,15 @@ export class MenuSystem {
       return;
     }
 
-    // Built-In Art: Iconic Nuclear Throne-inspired sun-bleached dusty wasteland hill, ruined skyline & buried crown!
+    // Built-In Art: Atmospheric dithered dusty-ochre wasteland dusk, layered mesa ridge, ruined skyline & grounded buried crown
     const skyBands: ReadonlyArray<[number, string]> = [
-      [0, '#5a5648'],
-      [28, '#666050'],
-      [56, '#756c57'],
-      [82, '#87785c'],
-      [104, '#9c8662'],
-      [122, '#b39564'],
+      [0, '#444138'],
+      [20, '#4f4b40'],
+      [40, '#5a5648'],
+      [62, '#6f624c'],
+      [84, '#857355'],
+      [104, '#9c835c'],
+      [120, '#b59460'],
     ];
     for (let i = 0; i < skyBands.length; i++) {
       const [sy, col] = skyBands[i]!;
@@ -3405,8 +3447,9 @@ export class MenuSystem {
       ctx.fillStyle = col;
       ctx.fillRect(0, sy, width, nextY - sy);
       if (i > 0) {
-        ctx.fillStyle = skyBands[i - 1]![1];
-        for (let dx = (i % 2) * 2; dx < width; dx += 4) {
+        const prevCol = skyBands[i - 1]![1];
+        ctx.fillStyle = prevCol;
+        for (let dx = (i & 1) * 2; dx < width; dx += 4) {
           ctx.fillRect(dx, sy, 2, 1);
         }
       }
@@ -3414,118 +3457,206 @@ export class MenuSystem {
 
     // Soft drifting dusty wasteland cloud haze across upper sky
     const drawDustCloud = (cx0: number, cy0: number, cw: number, ch: number): void => {
-      const wx = ((cx0 + Math.floor(timeSec * 2.5)) % (width + cw + 40)) - cw - 20;
-      ctx.fillStyle = 'rgba(218, 204, 168, 0.16)';
-      ctx.fillRect(wx, cy0, cw, ch);
-      ctx.fillRect(wx + 10, cy0 - 3, cw - 20, 3);
-      ctx.fillStyle = 'rgba(72, 64, 52, 0.14)';
-      ctx.fillRect(wx + 4, cy0 + ch - 2, cw - 8, 2);
+      const wx = ((cx0 + Math.floor(timeSec * 2.0)) % (width + cw + 48)) - cw - 24;
+      ctx.fillStyle = 'rgba(226, 206, 166, 0.13)';
+      ctx.fillRect(wx + 8, cy0 - 2, cw - 16, 2);
+      ctx.fillRect(wx, cy0, cw, ch - 2);
+      ctx.fillStyle = 'rgba(240, 224, 184, 0.10)';
+      ctx.fillRect(wx + 14, cy0 - 1, Math.max(8, cw - 34), 1);
+      ctx.fillStyle = 'rgba(54, 46, 38, 0.14)';
+      ctx.fillRect(wx + 6, cy0 + ch - 2, cw - 12, 2);
     };
-    drawDustCloud(24, 34, 88, 9);
-    drawDustCloud(220, 22, 74, 8);
-    drawDustCloud(330, 56, 96, 10);
+    drawDustCloud(18, 30, 96, 8);
+    drawDustCloud(196, 20, 82, 7);
+    drawDustCloud(308, 54, 104, 9);
 
-    // Distant hazy ruined wasteland city skyline & jagged girders silhouetted along desert ridge!
-    const ridgeY = 128;
-    const skyline: ReadonlyArray<[number, number, number]> = [
-      [0.06, 18, 26], [0.11, 14, 16], [0.17, 10, 32],
-      [0.64, 16, 22], [0.69, 22, 34], [0.75, 12, 18], [0.80, 18, 28], [0.87, 14, 20],
-    ];
-    for (const [fx, bw, bh] of skyline) {
-      const bx = Math.round(fx * width);
-      ctx.fillStyle = '#5e5245';
-      ctx.fillRect(bx, ridgeY - bh, bw, bh + 10);
-      // Ruined jagged broken roofline & hollow window slits
-      ctx.fillStyle = '#4d4238';
-      ctx.fillRect(bx + Math.floor(bw * 0.55), ridgeY - bh + 2, Math.ceil(bw * 0.45), bh + 8);
-      ctx.fillStyle = '#87785c';
-      ctx.fillRect(bx + 3, ridgeY - bh + 4, 2, 3);
-      ctx.fillRect(bx + 7, ridgeY - bh + 4, 2, 3);
-      ctx.fillRect(bx + 3, ridgeY - bh + 11, 2, 3);
-      // Protruding rusty rebar spikes on roof
-      ctx.fillStyle = '#4d4238';
-      ctx.fillRect(bx + 2, ridgeY - bh - 5, 1, 5);
-      ctx.fillRect(bx + bw - 4, ridgeY - bh - 3, 1, 3);
-    }
-
-    // Mid-ground sweeping warm ochre desert hill (left slope)
+    // Far hazy flat-top desert mesa ridge uniting left and right ruins across horizon
     for (let x = 0; x < width; x += 2) {
-      const slopeL = Math.round(122 + Math.sin(x * 0.011 + 0.5) * 14 + (x / width) * 26);
-      ctx.fillStyle = '#99743f';
-      ctx.fillRect(x, slopeL, 2, height - slopeL);
-      ctx.fillStyle = '#ab8449';
-      ctx.fillRect(x, slopeL, 2, 2);
-    }
-
-    // Foreground sunlit sweeping golden wasteland dune (right-to-left diagonal rise!)
-    for (let x = 0; x < width; x += 2) {
-      const duneY = Math.round(166 - (x / width) * 34 + Math.sin(x * 0.022) * 5);
-      ctx.fillStyle = '#ba9146';
-      ctx.fillRect(x, duneY, 2, height - duneY);
-      ctx.fillStyle = '#cfa655';
-      ctx.fillRect(x, duneY, 2, 3);
-      // Warm sunlit sand band in lower foreground
-      if (duneY + 26 < height) {
-        ctx.fillStyle = '#ad843e';
-        ctx.fillRect(x, duneY + 28, 2, height - (duneY + 28));
+      const n = Math.sin(x * 0.017) * 5 + Math.cos(x * 0.043 + 1.2) * 3;
+      const mesaStep = Math.round(n / 3) * 3;
+      const my = 114 + mesaStep;
+      ctx.fillStyle = '#79684e';
+      ctx.fillRect(x, my, 2, 32);
+      if (mesaStep <= -3) {
+        ctx.fillStyle = '#8b7759';
+        ctx.fillRect(x, my, 2, 1);
       }
     }
 
-    // Subtle organic desert wind-carved sand troughs & scattered wasteland pebbles
-    ctx.fillStyle = '#967035';
-    ctx.fillRect(Math.round(width * 0.58), 166, 36, 2);
-    ctx.fillRect(Math.round(width * 0.62), 168, 22, 2);
-    ctx.fillRect(Math.round(width * 0.42), 206, 28, 2);
-    ctx.fillRect(Math.round(width * 0.78), 192, 24, 2);
-    ctx.fillStyle = '#deb764';
-    ctx.fillRect(Math.round(width * 0.58), 165, 34, 1);
-    ctx.fillRect(Math.round(width * 0.42), 205, 26, 1);
+    // Asymmetrical ruined wasteland silhouette (crumbled concrete slabs, slanted roofs, water tower, antenna)
+    const ridgeY = 129;
+    const skyline: ReadonlyArray<[number, number, number, 'slantL' | 'slantR' | 'notch' | 'spire']> = [
+      [0.03, 16, 21, 'slantR'],
+      [0.08, 12, 30, 'notch'],
+      [0.125, 19, 15, 'slantL'],
+      [0.19, 9, 25, 'spire'],
+      [0.63, 15, 19, 'slantL'],
+      [0.68, 21, 31, 'notch'],
+      [0.75, 11, 16, 'slantR'],
+      [0.79, 17, 27, 'spire'],
+      [0.86, 16, 20, 'slantR'],
+      [0.92, 14, 13, 'slantL'],
+    ];
+    for (let idx = 0; idx < skyline.length; idx++) {
+      const [fx, bw, bh, style] = skyline[idx]!;
+      const bx = Math.round(fx * width);
+      const topY = ridgeY - bh;
+      const bodyCol = idx % 2 === 0 ? '#5c4e3f' : '#655645';
+      const shadeCol = '#4a3e33';
+      ctx.fillStyle = bodyCol;
+      ctx.fillRect(bx, topY + 3, bw, bh + 10);
+      ctx.fillStyle = shadeCol;
+      ctx.fillRect(bx + Math.floor(bw * 0.58), topY + 4, Math.ceil(bw * 0.42), bh + 9);
+      if (style === 'slantR') {
+        for (let sx = 0; sx < bw; sx += 2) {
+          const drop = Math.floor((sx / bw) * 6);
+          ctx.fillStyle = sx > bw * 0.58 ? shadeCol : bodyCol;
+          ctx.fillRect(bx + sx, topY + drop, 2, 5);
+        }
+      } else if (style === 'slantL') {
+        for (let sx = 0; sx < bw; sx += 2) {
+          const drop = Math.floor(((bw - sx) / bw) * 6);
+          ctx.fillStyle = sx > bw * 0.58 ? shadeCol : bodyCol;
+          ctx.fillRect(bx + sx, topY + drop, 2, 5);
+        }
+      } else if (style === 'notch') {
+        ctx.fillStyle = bodyCol;
+        ctx.fillRect(bx, topY, Math.floor(bw * 0.36), 4);
+        ctx.fillRect(bx + Math.floor(bw * 0.64), topY + 1, Math.ceil(bw * 0.36), 3);
+        ctx.fillStyle = shadeCol;
+        ctx.fillRect(bx + 3, topY - 4, 1, 4);
+      } else {
+        ctx.fillStyle = bodyCol;
+        ctx.fillRect(bx + 1, topY + 1, bw - 2, 3);
+        ctx.fillStyle = shadeCol;
+        ctx.fillRect(bx + Math.floor(bw * 0.5), topY - 8, 1, 9);
+        ctx.fillRect(bx + Math.floor(bw * 0.5) - 2, topY - 5, 5, 1);
+      }
+      // Subtle muted backlit ruined window slits
+      ctx.fillStyle = '#8b7759';
+      if (bw >= 12) {
+        ctx.fillRect(bx + 3, topY + 7, 2, 2);
+        if (bh >= 22) ctx.fillRect(bx + 3, topY + 13, 2, 2);
+        if (bw >= 16) ctx.fillRect(bx + 7, topY + 9, 2, 2);
+      }
+    }
+    // Soft horizon dust haze mist grounding skyline bases smoothly into dunes
+    ctx.fillStyle = 'rgba(181, 148, 96, 0.24)';
+    ctx.fillRect(0, ridgeY - 6, width, 10);
 
-    // Iconic Half-Buried Gilded Wasteland Crown in bottom-left desert sand!
+    // Mid-ground sweeping warm ochre desert hill (left slope)
+    for (let x = 0; x < width; x += 2) {
+      const slopeL = Math.round(124 + Math.sin(x * 0.011 + 0.5) * 12 + (x / width) * 24);
+      ctx.fillStyle = '#8e6b3a';
+      ctx.fillRect(x, slopeL, 2, height - slopeL);
+      ctx.fillStyle = '#a67f46';
+      ctx.fillRect(x, slopeL, 2, 2);
+      ctx.fillStyle = '#7e5d31';
+      ctx.fillRect(x, slopeL + 10 + ((x >> 3) & 1), 2, 2);
+    }
+
+    // Foreground sunlit sweeping golden wasteland dune
+    for (let x = 0; x < width; x += 2) {
+      const duneY = Math.round(166 - (x / width) * 32 + Math.sin(x * 0.022) * 5);
+      ctx.fillStyle = '#b48b44';
+      ctx.fillRect(x, duneY, 2, height - duneY);
+      ctx.fillStyle = '#cca254';
+      ctx.fillRect(x, duneY, 2, 2);
+      ctx.fillStyle = '#dcba6c';
+      ctx.fillRect(x, duneY, 2, 1);
+      if (duneY + 24 < height) {
+        ctx.fillStyle = '#a37b3a';
+        ctx.fillRect(x, duneY + 24, 2, height - (duneY + 24));
+      }
+      if (duneY + 48 < height) {
+        ctx.fillStyle = '#926d32';
+        ctx.fillRect(x, duneY + 48, 2, height - (duneY + 48));
+      }
+    }
+
+    // Organic wind-carved sand ripples & tiny wasteland desert pebbles
+    const ripples: ReadonlyArray<[number, number, number]> = [
+      [0.54, 162, 34], [0.60, 165, 22], [0.36, 204, 30], [0.76, 190, 26], [0.26, 178, 18], [0.84, 212, 22],
+    ];
+    for (const [fx, ry, rw] of ripples) {
+      const rx = Math.round(width * fx);
+      ctx.fillStyle = '#89652e';
+      ctx.fillRect(rx, ry, rw, 2);
+      ctx.fillStyle = '#d8b263';
+      ctx.fillRect(rx + 1, ry - 1, rw - 3, 1);
+    }
+    ctx.fillStyle = '#6f5126';
+    ctx.fillRect(Math.round(width * 0.25), 205, 3, 2);
+    ctx.fillRect(Math.round(width * 0.72), 179, 4, 2);
+    ctx.fillRect(Math.round(width * 0.88), 198, 3, 2);
+    ctx.fillStyle = '#c8a052';
+    ctx.fillRect(Math.round(width * 0.72), 178, 3, 1);
+
+    // Iconic Half-Buried Gilded Wasteland Crown with grounded directional cast shadow!
     const crX = Math.round(width * 0.14);
     const crY = 186;
-    // Soft sand shadow beneath crown
-    ctx.fillStyle = '#87622e';
-    ctx.fillRect(crX - 18, crY + 20, 40, 6);
-    ctx.fillRect(crX - 14, crY + 25, 32, 3);
-    // Bold dark ink silhouette of tilted royal crown
+    // Directional cast dune shadow stretching down-right beneath the crown
+    ctx.fillStyle = '#6e4f24';
+    ctx.fillRect(crX - 17, crY + 19, 44, 4);
+    ctx.fillRect(crX - 12, crY + 23, 42, 3);
+    ctx.fillStyle = '#7e5c2b';
+    ctx.fillRect(crX - 6, crY + 26, 36, 2);
+    // Crisp dark ink silhouette of royal wasteland crown (chamfered crown dome, never a blunt box)
     ctx.fillStyle = '#120b0d';
-    ctx.fillRect(crX - 15, crY + 2, 30, 20);
-    ctx.fillRect(crX - 12, crY - 4, 24, 8);
-    ctx.fillRect(crX - 5, crY - 9, 10, 6);
-    // Crimson velvet dome with curved gold ribs
-    ctx.fillStyle = '#9e1c2c';
-    ctx.fillRect(crX - 13, crY + 3, 26, 16);
-    ctx.fillStyle = '#cf2a3c';
-    ctx.fillRect(crX - 11, crY - 2, 20, 14);
-    // Gold crown arches & top orb
+    ctx.fillRect(crX - 15, crY + 4, 30, 17);
+    ctx.fillRect(crX - 13, crY, 26, 5);
+    ctx.fillRect(crX - 10, crY - 4, 20, 5);
+    ctx.fillRect(crX - 4, crY - 8, 8, 5);
+    ctx.fillRect(crX - 2, crY - 10, 4, 3);
+    // Shaded crimson velvet interior dome
+    ctx.fillStyle = '#7d1422';
+    ctx.fillRect(crX - 13, crY + 4, 26, 14);
+    ctx.fillStyle = '#ad1e30';
+    ctx.fillRect(crX - 12, crY + 1, 20, 13);
+    ctx.fillStyle = '#d12c40';
+    ctx.fillRect(crX - 10, crY - 2, 13, 10);
+    // Beveled antique-gold ribs & finial orb (lit from top-left, shaded amber on right)
     ctx.fillStyle = '#e8b632';
     ctx.fillRect(crX - 3, crY - 7, 6, 4);
-    ctx.fillRect(crX - 2, crY - 3, 4, 18);
-    ctx.fillRect(crX - 10, crY + 1, 3, 14);
-    ctx.fillRect(crX + 7, crY + 1, 3, 14);
-    // Golden jeweled rim band tilted into sand
-    ctx.fillStyle = '#d99e26';
-    ctx.fillRect(crX - 14, crY + 13, 28, 8);
-    ctx.fillStyle = '#fff08a';
-    ctx.fillRect(crX - 12, crY + 14, 24, 2);
-    ctx.fillRect(crX - 2, crY - 7, 3, 2);
-    // Center ruby jewel on rim
+    ctx.fillRect(crX - 2, crY - 3, 4, 17);
+    ctx.fillRect(crX - 10, crY + 1, 3, 13);
+    ctx.fillStyle = '#b57e1b';
+    ctx.fillRect(crX + 1, crY - 3, 1, 17);
+    ctx.fillRect(crX + 7, crY + 1, 3, 13);
+    ctx.fillRect(crX + 1, crY - 6, 2, 3);
+    // Jeweled gold rim band resting into sand
+    ctx.fillStyle = '#c88f20';
+    ctx.fillRect(crX - 14, crY + 12, 28, 8);
+    ctx.fillStyle = '#f2c84b';
+    ctx.fillRect(crX - 13, crY + 13, 22, 3);
+    ctx.fillStyle = '#fff29c';
+    ctx.fillRect(crX - 12, crY + 13, 16, 1);
+    ctx.fillRect(crX - 2, crY - 7, 2, 1);
+    ctx.fillStyle = '#8f6014';
+    ctx.fillRect(crX - 14, crY + 18, 28, 2);
+    // Center faceted ruby & side emerald studs on crown band
     ctx.fillStyle = '#ff384c';
-    ctx.fillRect(crX - 2, crY + 16, 4, 4);
+    ctx.fillRect(crX - 2, crY + 15, 4, 3);
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(crX - 1, crY + 16, 1, 1);
-    // Sunlit desert sand mound lapping organically over lower crown base!
-    ctx.fillStyle = '#cfa655';
-    ctx.fillRect(crX - 18, crY + 18, 12, 6);
-    ctx.fillRect(crX + 6, crY + 19, 14, 5);
-    ctx.fillRect(crX - 10, crY + 21, 24, 5);
-    ctx.fillStyle = '#e6c270';
-    ctx.fillRect(crX - 16, crY + 18, 10, 2);
-    ctx.fillRect(crX + 8, crY + 19, 10, 2);
+    ctx.fillRect(crX - 1, crY + 15, 1, 1);
+    ctx.fillStyle = '#4ee870';
+    ctx.fillRect(crX - 9, crY + 16, 2, 2);
+    ctx.fillRect(crX + 7, crY + 16, 2, 2);
+    // Grounded desert sand drift crest lapping organically across lower crown rim
+    ctx.fillStyle = '#a37b3a';
+    ctx.fillRect(crX - 20, crY + 19, 13, 5);
+    ctx.fillRect(crX + 6, crY + 20, 16, 4);
+    ctx.fillStyle = '#cca254';
+    ctx.fillRect(crX - 19, crY + 18, 12, 4);
+    ctx.fillRect(crX + 6, crY + 19, 15, 4);
+    ctx.fillRect(crX - 11, crY + 20, 24, 4);
+    ctx.fillStyle = '#e2be6e';
+    ctx.fillRect(crX - 17, crY + 18, 9, 1);
+    ctx.fillRect(crX + 8, crY + 19, 11, 1);
+    ctx.fillRect(crX - 8, crY + 20, 14, 1);
 
     // Subtle warm dusk edge vignette so logo & bright menu text pop cleanly
-    ctx.fillStyle = 'rgba(18, 12, 14, 0.14)';
+    ctx.fillStyle = 'rgba(14, 10, 14, 0.14)';
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -3822,7 +3953,7 @@ export class MenuSystem {
       }
     }
 
-    if (this.isSteamMode && this.sprites.hasSprite('sprLogMenu')) {
+    if (this.sprites.hasSprite('sprLogMenu')) {
       const logAngles = [-2.5, -0.6, 0.55, 2.55];
       for (let i = 0; i < logAngles.length; i++) {
         const a = logAngles[i]!;
@@ -3890,9 +4021,9 @@ export class MenuSystem {
     const infoH = isWide ? 138 : 143;
 
     const fireX = isWide ? 190 : 90;
-    const fireY = isWide ? 90 : 131;
+    const fireY = isWide ? 88 : 124;
     const seatRx = isWide ? 66 : 70;
-    const seatRy = isWide ? 38 : 21;
+    const seatRy = isWide ? 36 : 19;
 
     // 1. Campfire ground + dark ink top/bottom bars
     this.renderCampfireGround(ctx, width, height, fireX, fireY, seatRx, seatRy, timeSec);
@@ -4286,6 +4417,9 @@ export class MenuSystem {
     const barTotalW = skinW + crownW + goldW + goW + gap * 3;
     const barStartX = Math.round((width - barTotalW) * 0.5);
     const skinLocked = bSkinAvailable && !bSkinUnlocked;
+
+    // Sweeping painterly ink-splat ribbon tucked organically behind the Campfire loadout controls
+    drawInkSplatBanner(ctx, barStartX - 2, rowY - 1, barTotalW + 4, btnH + 2, 23, this.sprites);
 
     const skinBtnLabel = !bSkinAvailable
       ? '@dSKIN: A'
@@ -4986,8 +5120,8 @@ export class MenuSystem {
     const badgeY = 88;
     const leftSplatX = pauseLayout.leftSplatX;
     const rightSplatX = pauseLayout.rightSplatX;
-    drawInkSplatBanner(ctx, leftSplatX, badgeY, 48, 12, 17);
-    drawInkSplatBanner(ctx, rightSplatX, badgeY, 56, 12, 53);
+    drawInkSplatBanner(ctx, leftSplatX, badgeY, 48, 12, 17, this.sprites);
+    drawInkSplatBanner(ctx, rightSplatX, badgeY, 56, 12, 53, this.sprites);
 
     this.fonts.draw(ctx, areaText, leftSplatX + 24, badgeY + 2, 'fntM1', {
       align: 'center',
@@ -5792,7 +5926,7 @@ export class MenuSystem {
         : loopNum > 0
           ? `L${loopNum} ${areaCode}`
           : areaCode;
-    drawInkSplatBanner(ctx, areaBadgeX, badgeY, 48, 12, 19);
+    drawInkSplatBanner(ctx, areaBadgeX, badgeY, 48, 12, 19, this.sprites);
     this.fonts.draw(ctx, areaBadgeText, areaBadgeX + 24, badgeY + 2, 'fntM1', {
       align: 'center',
       color: '#ffffff',
@@ -5800,7 +5934,7 @@ export class MenuSystem {
     });
 
     // Middle ink-splat: `[skull] <kills>`
-    drawInkSplatBanner(ctx, killsBadgeX, badgeY, 52, 12, 43);
+    drawInkSplatBanner(ctx, killsBadgeX, badgeY, 52, 12, 43, this.sprites);
     const drewSkull = this.drawSpriteIntegerCentered(ctx, 'sprKillsIcon', 0, killsBadgeX + 6, badgeY + 1, 10, 10);
     if (!drewSkull) {
       ctx.fillStyle = '#e8e4dc';
@@ -5829,7 +5963,7 @@ export class MenuSystem {
 
     if (victory) {
       // Victory right ink-splat: `COMPLETION TIME` + `02:58.97` (exact match to 23_victory.png!)
-      drawInkSplatBanner(ctx, rightBadgeX, badgeY, 82, 22, 67);
+      drawInkSplatBanner(ctx, rightBadgeX, badgeY, 82, 22, 67, this.sprites);
       this.fonts.draw(ctx, 'COMPLETION TIME', rightBadgeX + 41, badgeY + 2, 'fntSmall', {
         align: 'center',
         color: '#b8b8c4',
@@ -5845,7 +5979,7 @@ export class MenuSystem {
       const rightTopY = badgeY - 4;
       const rightBadgeW = 72;
       const rightBadgeCx = rightBadgeX + Math.floor(rightBadgeW * 0.5);
-      drawInkSplatBanner(ctx, rightBadgeX, rightTopY, rightBadgeW, 13, 71);
+      drawInkSplatBanner(ctx, rightBadgeX, rightTopY, rightBadgeW, 13, 71, this.sprites);
       this.fonts.draw(ctx, 'KILLED BY', rightBadgeCx, rightTopY + 3, 'fntM1', {
         align: 'center',
         color: '#ffffff',
@@ -5871,8 +6005,12 @@ export class MenuSystem {
       const sprBoxH = 24;
       const sprBoxX = rightBadgeCx - Math.floor(sprBoxW * 0.5);
       const sprBoxY = rightTopY + 16;
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
-      ctx.fillRect(sprBoxX - 4, sprBoxY - 1, sprBoxW + 8, sprBoxH + 2);
+      if (this.sprites.hasSprite('sprHudWeaponSplat')) {
+        drawInkSplatBanner(ctx, sprBoxX - 2, sprBoxY + 1, sprBoxW + 4, sprBoxH - 2, 79, this.sprites);
+      } else {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.58)';
+        ctx.fillRect(sprBoxX - 4, sprBoxY - 1, sprBoxW + 8, sprBoxH + 2);
+      }
       let drewKiller = false;
       if (hasValidKiller) {
         const killerDef = this.sprites.getSprite(rawKiller);
@@ -5898,7 +6036,7 @@ export class MenuSystem {
         cx + 38,
         Math.min(width - nameBadgeW - 8, rightBadgeCx - Math.floor(nameBadgeW * 0.5)),
       );
-      drawInkSplatBanner(ctx, nameBadgeX, nameBadgeY, nameBadgeW, nameBadgeH, 83);
+      drawInkSplatBanner(ctx, nameBadgeX, nameBadgeY, nameBadgeW, nameBadgeH, 83, this.sprites);
       this.fonts.draw(ctx, killerLabel, nameBadgeX + Math.floor(nameBadgeW * 0.5), nameBadgeY + 6, 'fntSmall', {
         align: 'center',
         baseline: 'middle',
@@ -5909,7 +6047,7 @@ export class MenuSystem {
 
       // Lower-right ink splat: exact `MM:SS.cc` run timer separated cleanly from sprite box, name plate & bottom spikes
       const timeBadgeY = nameBadgeY + nameBadgeH + 5;
-      drawInkSplatBanner(ctx, rightBadgeX, timeBadgeY, rightBadgeW, 14, 97);
+      drawInkSplatBanner(ctx, rightBadgeX, timeBadgeY, rightBadgeW, 14, 97, this.sprites);
       this.fonts.draw(ctx, timeStr, rightBadgeCx, timeBadgeY + 3, 'fntM1', {
         align: 'center',
         color: '#ffffff',
@@ -5919,12 +6057,14 @@ export class MenuSystem {
 
     // 6. Centered bottom spiky ink-splatter burst holding bold chunky `MENU` & `RETRY` (matches 03_portal_gen.png & 23_victory.png!)
     ctx.fillStyle = '#000000';
-    drawInkSplatBanner(ctx, cx - 38, height - 52, 76, 26, 109);
-    drawPixelLine(ctx, cx - 22, height - 48, cx - 34, height - 72, 2);
-    drawPixelLine(ctx, cx - 4, height - 50, cx - 10, height - 74, 2);
-    drawPixelLine(ctx, cx + 14, height - 50, cx + 26, height - 70, 2);
-    drawPixelLine(ctx, cx + 30, height - 46, cx + 52, height - 62, 2);
-    drawPixelLine(ctx, cx - 34, height - 44, cx - 54, height - 58, 2);
+    drawInkSplatBanner(ctx, cx - 44, height - 56, 88, 34, 109, this.sprites);
+    if (!this.sprites.hasSprite('sprHudWeaponSplat')) {
+      drawPixelLine(ctx, cx - 22, height - 48, cx - 34, height - 72, 2);
+      drawPixelLine(ctx, cx - 4, height - 50, cx - 10, height - 74, 2);
+      drawPixelLine(ctx, cx + 14, height - 50, cx + 26, height - 70, 2);
+      drawPixelLine(ctx, cx + 30, height - 46, cx + 52, height - 62, 2);
+      drawPixelLine(ctx, cx - 34, height - 44, cx - 54, height - 58, 2);
+    }
 
     this.drawChunkyButton(
       ctx,

@@ -454,18 +454,18 @@ function drawHudWeaponSpriteShared(
     }
     drawSpriteIntegerOrFitShared(ctx, sprites, spriteName, 0, boxX, boxY, visualW, boxH, {
       alpha: 1,
-      tintColor: '#0e0a12',
+      tintColor: sprites.hasSprite('sprHudWeaponSplat') ? '#262b38' : '#0e0a12',
     });
   } else {
     for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
       drawSpriteIntegerOrFitShared(ctx, sprites, spriteName, 0, boxX + ox, boxY + oy, visualW, boxH, {
-        alpha: 0.65,
-        tintColor: '#b8b8c4',
+        alpha: 0.72,
+        tintColor: '#c4c8d4',
       });
     }
     drawSpriteIntegerOrFitShared(ctx, sprites, spriteName, 0, boxX, boxY, visualW, boxH, {
-      alpha: 0.9,
-      tintColor: '#14101a',
+      alpha: 0.92,
+      tintColor: sprites.hasSprite('sprHudWeaponSplat') ? '#1a1e28' : '#14101a',
     });
   }
 
@@ -665,7 +665,6 @@ export function renderTopLeftGameplayHud(
     const ssBoxY = barY + 1;
     const ready = player.strongSpiritReady;
     const drewSteamHalo =
-      isSteamMode &&
       sprites.hasSprite('sprStrongSpirit') &&
       drawSpriteIntegerOrFitShared(ctx, sprites, 'sprStrongSpirit', 0, ssBoxX, ssBoxY, 12, 10, {
         alpha: ready ? 1 : 0.36,
@@ -716,6 +715,26 @@ export function renderTopLeftGameplayHud(
 
   let cursorX = 22;
   const wepRowY = 18;
+
+  // Compact painterly black ink-splat backing behind Built-In HUD weapons + ammo counters
+  // so active & secondary weapon silhouettes read sharply on bright Desert sand and dark Palace tiles.
+  if (sprites.hasSprite('sprHudWeaponSplat') && (activeSlot || secondarySlot)) {
+    const splatSpr = sprites.hasSprite('sprInkBannerRibbon') && secondarySlot ? 'sprInkBannerRibbon' : 'sprHudWeaponSplat';
+    const splatDef = sprites.getSprite(splatSpr);
+    const splatRect = splatDef?.frames[0];
+    if (splatDef && splatRect && splatRect.srcW > 0 && splatRect.srcH > 0) {
+      const estW = secondarySlot ? 92 : 52;
+      const sx = estW / Math.max(1, splatRect.targetW);
+      const sy = 19 / Math.max(1, splatRect.targetH);
+      sprites.draw(ctx, splatSpr, cursorX - 9, wepRowY - 5, {
+        frame: 0,
+        scaleX: sx,
+        scaleY: sy,
+        alpha: 0.72,
+        pixelSnap: true,
+      });
+    }
+  }
 
   if (activeSlot) {
     const wepSpr = resolveWeaponSpriteName(activeSlot.weaponId, data);
@@ -1650,7 +1669,33 @@ export class HudRenderer {
     const bandX = Math.round(width * 0.05) - slideOffsetX;
     const bandY = midY - Math.floor(bandH * 0.5);
 
-    drawInkBrushSplat(ctx, bandX, bandY, bandW, bandH, '#000000', theme.accent);
+    const bossSplatDef = this.sprites.getSprite('sprBossNameSplat');
+    const bossSplatRect = bossSplatDef?.frames[Math.min(anim.splatFrame, (bossSplatDef.frames.length || 1) - 1)];
+    if (this.sprites.hasSprite('sprBossNameSplat') && bossSplatDef && bossSplatRect && bossSplatRect.targetW > 0 && bossSplatRect.targetH > 0) {
+      const padX = 26;
+      const padY = 14;
+      const sx = (bandW + padX * 2) / bossSplatRect.targetW;
+      const sy = (bandH + padY * 2) / bossSplatRect.targetH;
+      const drawX = Math.round(bandX - padX - (bossSplatRect.targetX - bossSplatDef.originX) * sx);
+      const drawY = Math.round(bandY - padY - (bossSplatRect.targetY - bossSplatDef.originY) * sy);
+      this.sprites.draw(ctx, 'sprBossNameSplat', drawX + 3, drawY + 2, {
+        frame: anim.splatFrame,
+        scaleX: sx,
+        scaleY: sy,
+        tintColor: theme.accent,
+        alpha: 0.88,
+        pixelSnap: true,
+      });
+      this.sprites.draw(ctx, 'sprBossNameSplat', drawX, drawY, {
+        frame: anim.splatFrame,
+        scaleX: sx,
+        scaleY: sy,
+        alpha: 0.98,
+        pixelSnap: true,
+      });
+    } else {
+      drawInkBrushSplat(ctx, bandX, bandY, bandW, bandH, '#000000', theme.accent);
+    }
 
     const portraitFrame = BOSS_INTRO_FRAME_MAP[boss.bossId] ?? 0;
     if (this.sprites.hasSprite('sprBuiltinBossPortrait')) {
