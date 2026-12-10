@@ -261,6 +261,10 @@ function moveEnemy(
 }
 
 const SPAWN_PATROL_GRACE_TICKS = 180;
+export const ENEMY_AGGRO_MEMORY_TICKS = 75;
+export const ENEMY_SQUAD_AGGRO_TICKS = 60;
+export const ENEMY_DEFAULT_HEAR_RANGE = 52;
+const ENEMY_REPEEK_LOSS_THRESHOLD = 15;
 
 function pickLocalPatrolTarget(
   e: EnemyEntity,
@@ -307,7 +311,7 @@ function wakeEnemyAndSquad(
   const rt = getAreaRuntime(state);
   const inOpeningGrace = rt.areaTicks < 60;
   mem.alerted = true;
-  mem.aggroTicks = 135;
+  mem.aggroTicks = ENEMY_AGGRO_MEMORY_TICKS;
   mem.lastSeenX = player.x;
   mem.lastSeenY = player.y;
 
@@ -323,9 +327,9 @@ function wakeEnemyAndSquad(
     defId: e.defId,
   });
 
-  // Propagate alert to nearby unalerted squadmates in the same pocket (tightened radius & cap so peeking one bandit never pulls the whole room)
+  // Propagate alert to nearby unalerted squadmates in the same pocket (capped so peeking one enemy never dogpiles the whole room)
   const wakeSq = squadWakeRange * squadWakeRange;
-  const maxChainAllies = state.areaCode === '1-1' && getEffectiveLoop(state) === 0 ? 2 : 5;
+  const maxChainAllies = state.areaCode === '1-1' && getEffectiveLoop(state) === 0 ? 2 : 3;
   let wokenAllies = 0;
   for (let i = 0; i < state.enemies.length && wokenAllies < maxChainAllies; i++) {
     const ally = state.enemies[i]!;
@@ -349,7 +353,7 @@ function wakeEnemyAndSquad(
     if (!hasLineOfSight(state.map, e.x, e.y, ally.x, ally.y)) continue;
 
     allyMem.alerted = true;
-    allyMem.aggroTicks = 115;
+    allyMem.aggroTicks = ENEMY_SQUAD_AGGRO_TICKS;
     allyMem.lastSeenX = player.x;
     allyMem.lastSeenY = player.y;
     ally.aiState = 'alert';
@@ -383,7 +387,7 @@ function evaluateAwareness(
   e: EnemyEntity,
   rng: SeededRng,
   alertRange: number,
-  hearRange: number = 64,
+  hearRange: number = ENEMY_DEFAULT_HEAR_RANGE,
 ): AwarenessResult {
   const player = state.player;
   const mem = getEnemyMemory(state, e);
@@ -401,14 +405,18 @@ function evaluateAwareness(
       justAlerted = true;
     }
   } else if (hasLos || e.hurtFlashTicks > 0) {
-    mem.aggroTicks = 135;
+    // Brief re-acquisition hesitation beat after losing sight around cover so peeking foes never instant-fire in unison
+    if (hasLos && mem.aggroTicks <= ENEMY_AGGRO_MEMORY_TICKS - ENEMY_REPEEK_LOSS_THRESHOLD) {
+      e.attackCooldown = Math.max(e.attackCooldown, rng.int(10, 18));
+    }
+    mem.aggroTicks = ENEMY_AGGRO_MEMORY_TICKS;
     mem.lastSeenX = player.x;
     mem.lastSeenY = player.y;
   } else if (mem.aggroTicks > 0) {
     mem.aggroTicks -= 1;
   } else {
     mem.alerted = false;
-    mem.pauseTicks = rng.int(16, 36);
+    mem.pauseTicks = rng.int(18, 40);
   }
 
   return { dist, toPlayer, hasLos, alerted: mem.alerted, justAlerted, mem };
@@ -555,17 +563,39 @@ function stepTacticalSkirmish(
       mem.strafeDir = mem.strafeDir === 1 ? -1 : 1;
     }
   } else {
-    // Push toward player's last known position around cover instead of forgetting them!
+    // Sweep cautiously toward last known position with brief corner-check pauses (never double-stepping on wall hits)
     const ldx = mem.lastSeenX - e.x;
     const ldy = mem.lastSeenY - e.y;
     const lDist = Math.hypot(ldx, ldy);
     if (lDist > 12) {
-      const mv = moveEnemy(state, e, (ldx / lDist) * speed * 0.92, (ldy / lDist) * speed * 0.92);
-      if (mv.hitWall) {
-        // Side-step around corner toward last seen point
-        const flankAng = Math.atan2(ldy, ldx) + mem.strafeDir * 1.1;
-        moveEnemy(state, e, Math.cos(flankAng) * speed * 0.85, Math.sin(flankAng) * speed * 0.85);
-        mem.strafeDir = mem.strafeDir === 1 ? -1 : 1;
+      if (mem.pauseTicks > 0) {
+        mem.pauseTicks -= 1;
+        moveEnemy(state, e, 0, 0);
+      } else {
+        if (mem.moveTicks <= 0) {
+          mem.moveTicks = rng.int(12, 20);
+        }
+        mem.moveTicks -= 1;
+        const searchSpd = speed * 0.78;
+        const mv = moveEnemy(state, e, (ldx / lDist) * searchSpd, (ldy / lDist) * searchSpd);
+        if (mv.hitWall && e.snaredTicks <= 0) {
+          // Single-pass corner nudge via moveCircleWithSlide so knockback decay is never applied twice in one tick
+          const flankAng = Math.atan2(ldy, ldx) + mem.strafeDir * 1.1;
+          const slide = moveCircleWithSlide(
+            state.map,
+            e.x,
+            e.y,
+            Math.cos(flankAng) * speed * 0.52,
+            Math.sin(flankAng) * speed * 0.52,
+            e.radius,
+          );
+          e.x = slide.x;
+          e.y = slide.y;
+          mem.strafeDir = mem.strafeDir === 1 ? -1 : 1;
+        }
+        if (mem.moveTicks <= 0) {
+          mem.pauseTicks = rng.int(8, 14);
+        }
       }
     } else {
       stepIdlePatrol(state, e, mem, speed, rng);
@@ -1843,7 +1873,7 @@ function stepHostileEnemy(
           e.elevated = false;
           e.elevZ = 0;
           e.aiState = 'idle';
-          e.attackCooldown = 18;
+          e.attackCooldown = 24;
           emitEvent(state, { type: 'sfx', sound: 'sndRavenLand', x: e.x, y: e.y });
         }
       } else if (e.aiState === 'tell') {
@@ -1854,18 +1884,19 @@ function stepHostileEnemy(
         e.aiTimer -= 1;
         moveEnemy(state, e, 0, 0);
         if (e.aiTimer <= 0) {
-          for (let b = -1; b <= 1; b++) {
+          const ravenOffsets = state.loop > 0 ? [-0.14, 0, 0.14] : [-0.08, 0.08];
+          for (let i = 0; i < ravenOffsets.length; i++) {
             fireEnemyProjectile(state, def, {
               x: e.x + Math.cos(e.aimAngle) * 8,
               y: e.y + Math.sin(e.aimAngle) * 8,
-              angle: e.aimAngle + b * 0.14,
-              speed: 4.3,
+              angle: e.aimAngle + ravenOffsets[i]!,
+              speed: 4.2,
               damage: 2,
               sprite: 'sprEnemyBullet1',
-              sound: b === 0 ? def.sounds.fire : undefined,
+              sound: i === 0 ? def.sounds.fire : undefined,
             });
           }
-          e.attackCooldown = 52;
+          e.attackCooldown = 56;
           if (rng.chance(0.6)) {
             const flankAng = toPlayer + rng.range(-1.4, 1.4);
             const dest = findNearestFloor(
@@ -1893,7 +1924,7 @@ function stepHostileEnemy(
         });
         if (alerted && e.aiState !== 'alert' && hasLos && e.attackCooldown <= 0) {
           e.aiState = 'tell';
-          e.aiTimer = 9;
+          e.aiTimer = 11;
           e.aimAngle = toPlayer;
         }
       }
@@ -1941,7 +1972,7 @@ function stepHostileEnemy(
         }
         if (e.aiTimer <= 0 && mem.burstLeft <= 0) {
           e.aiState = 'idle';
-          e.attackCooldown = 68;
+          e.attackCooldown = 82;
         }
       } else {
         const { hasLos, alerted } = stepTacticalSkirmish(state, e, def.moveSpeed, rng, 270, 138, {
@@ -1949,7 +1980,7 @@ function stepHostileEnemy(
         });
         if (alerted && e.aiState !== 'alert' && hasLos && e.attackCooldown <= 0) {
           e.aiState = 'tell';
-          e.aiTimer = 26;
+          e.aiTimer = 30;
           e.aimAngle = toPlayer;
           emitEvent(state, { type: 'sfx', sound: 'sndSniperTarget', x: e.x, y: e.y });
         }
@@ -2017,7 +2048,7 @@ function stepHostileEnemy(
           e.hurtFlashTicks > 0;
         if (spotted) {
           mem.alerted = true;
-          mem.aggroTicks = 180;
+          mem.aggroTicks = 95;
           mem.lastSeenX = player.x;
           mem.lastSeenY = player.y;
           e.aiState = 'tell';
@@ -2040,27 +2071,46 @@ function stepHostileEnemy(
           e.aiState = 'rush';
         }
       } else {
-        const hasLos = hasLineOfSight(state.map, e.x, e.y, player.x, player.y);
-        if (hasLos) {
+        const hasLos = dist <= 235 && hasLineOfSight(state.map, e.x, e.y, player.x, player.y);
+        if (hasLos || e.hurtFlashTicks > 0) {
+          mem.alerted = true;
+          mem.aggroTicks = 95;
           mem.lastSeenX = player.x;
           mem.lastSeenY = player.y;
           e.facing = dx >= 0 ? 1 : -1;
           e.aimAngle = toPlayer;
           moveEnemy(state, e, Math.cos(toPlayer) * def.moveSpeed, Math.sin(toPlayer) * def.moveSpeed);
-        } else {
-          // Navigate around cover toward last known player coordinates instead of rubbing walls
+        } else if (mem.aggroTicks > 0) {
+          mem.aggroTicks -= 1;
+          // Pursue last known player coordinate (no through-wall omniscience or double-step corner boost)
           const ldx = mem.lastSeenX - e.x;
           const ldy = mem.lastSeenY - e.y;
           const lDist = Math.hypot(ldx, ldy);
-          const chaseAng = lDist > 12 ? Math.atan2(ldy, ldx) : toPlayer;
-          e.facing = Math.cos(chaseAng) >= 0 ? 1 : -1;
-          e.aimAngle = chaseAng;
-          const mv = moveEnemy(state, e, Math.cos(chaseAng) * def.moveSpeed, Math.sin(chaseAng) * def.moveSpeed);
-          if (mv.hitWall) {
-            const flankAng = chaseAng + mem.strafeDir * 1.15;
-            moveEnemy(state, e, Math.cos(flankAng) * def.moveSpeed * 0.9, Math.sin(flankAng) * def.moveSpeed * 0.9);
-            mem.strafeDir = mem.strafeDir === 1 ? -1 : 1;
+          if (lDist > 12) {
+            const chaseAng = Math.atan2(ldy, ldx);
+            e.facing = Math.cos(chaseAng) >= 0 ? 1 : -1;
+            e.aimAngle = chaseAng;
+            const mv = moveEnemy(state, e, Math.cos(chaseAng) * def.moveSpeed * 0.88, Math.sin(chaseAng) * def.moveSpeed * 0.88);
+            if (mv.hitWall && e.snaredTicks <= 0) {
+              const flankAng = chaseAng + mem.strafeDir * 1.15;
+              const slide = moveCircleWithSlide(
+                state.map,
+                e.x,
+                e.y,
+                Math.cos(flankAng) * def.moveSpeed * 0.56,
+                Math.sin(flankAng) * def.moveSpeed * 0.56,
+                e.radius,
+              );
+              e.x = slide.x;
+              e.y = slide.y;
+              mem.strafeDir = mem.strafeDir === 1 ? -1 : 1;
+            }
+          } else {
+            stepIdlePatrol(state, e, mem, def.moveSpeed * 0.72, rng);
           }
+        } else {
+          mem.alerted = false;
+          stepIdlePatrol(state, e, mem, def.moveSpeed * 0.65, rng);
         }
         if (dist < 32 && e.attackCooldown <= 0) {
           // Authentic Nuclear Throne Wiki parity: Assassin pipe/blade slash REFLECTS bullets!
@@ -2372,13 +2422,13 @@ function stepHostileEnemy(
               x: e.x + Math.cos(e.aimAngle) * 8,
               y: e.y + Math.sin(e.aimAngle) * 8,
               angle: e.aimAngle + s * 0.16,
-              speed: 4.8,
+              speed: 4.3,
               damage: 2,
               sprite: 'sprEnemyBullet1',
               sound: s === 0 ? 'sndPistol' : undefined,
             });
           }
-          e.attackCooldown = rng.int(38, 52);
+          e.attackCooldown = rng.int(48, 66);
           // Signature Snow Wolf dodge-roll sideways after shooting!
           const rollAng = e.aimAngle + (rng.chance(0.5) ? Math.PI * 0.5 : -Math.PI * 0.5);
           e.targetX = Math.cos(rollAng);
@@ -2393,7 +2443,7 @@ function stepHostileEnemy(
         });
         if (alerted && e.aiState !== 'alert' && hasLos && e.attackCooldown <= 0) {
           e.aiState = 'tell';
-          e.aiTimer = 9;
+          e.aiTimer = 12;
           e.aimAngle = toPlayer;
         }
       }
@@ -2780,7 +2830,7 @@ function stepHostileEnemy(
         e.aiState = 'vanish';
         e.aiTimer = 14;
         e.invulnerable = true;
-      } else if (e.attackCooldown <= 0 && dist < 240) {
+      } else if (e.attackCooldown <= 0 && dist < 240 && (aw.hasLos || dist < 88)) {
         e.aiState = 'fire';
         const orbs = e.defId === 'crown_guardian' ? 7 : 5;
         for (let k = 0; k < orbs; k++) {
@@ -2791,14 +2841,14 @@ function stepHostileEnemy(
             y: e.y + Math.sin(toPlayer + offset) * 10,
             angle: toPlayer + offset,
             speed: 3.4,
-            damage: 5,
+            damage: 4,
             radius: 5,
             lifeTicks: 105,
             sprite: 'sprGuardianBullet',
             sound: k === 0 ? def.sounds.fire : undefined,
           });
         }
-        e.attackCooldown = rng.int(54, 76);
+        e.attackCooldown = rng.int(62, 84);
       } else if (e.attackCooldown > 12) {
         e.aiState = 'idle';
       }
@@ -3473,7 +3523,7 @@ function stepHostileEnemy(
         }
         if (dist <= 64 || e.hp < e.maxHp || e.hurtFlashTicks > 0) {
           mem.alerted = true;
-          mem.aggroTicks = 180;
+          mem.aggroTicks = 95;
           mem.lastSeenX = player.x;
           mem.lastSeenY = player.y;
           e.aiState = 'tell';
@@ -4623,11 +4673,11 @@ function stepSecretAndWorldMechanics(state: SimState, rng: SeededRng): void {
       rt.protoStatueY = statue.y;
       const stored = statue.radsStored ?? 0;
       if (stored < 30) {
-        // Once damaged/activated (hp < maxHp or radsStored > 0), pull strongly across 210px faster than
-        // player magnetism / Plutonium Hunger so the player never starves the statue!
-        const activated = statue.hp < statue.maxHp || stored > 0;
-        const pullRadius = activated ? 210 : 72;
-        const pullStep = activated ? 10.5 : 3.2;
+        // Dormant Proto Statues only absorb rads touching their pedestal (16px) so untouched statues don't
+        // silently steal 30 XP rads across 210px on 3-2/5-2/7-2; damaging the statue opens the 210px rad siphon.
+        const activated = statue.hp < statue.maxHp;
+        const pullRadius = activated ? 210 : 16;
+        const pullStep = activated ? 10.5 : 0;
         const absorbDist = activated ? 22 : 16;
         for (let i = state.pickups.length - 1; i >= 0; i--) {
           const pk = state.pickups[i]!;
@@ -4639,6 +4689,7 @@ function stepSecretAndWorldMechanics(state: SimState, rng: SeededRng): void {
             statue.radsStored = (statue.radsStored ?? 0) + pk.value;
             state.pickups.splice(i, 1);
             emitEvent(state, { type: 'sfx', sound: 'sndStatueXP', x: statue.x, y: statue.y, pitchJitter: 0.1 });
+            if (statue.radsStored >= 30) break;
           } else if (pd <= pullRadius) {
             const nx = pdx / pd;
             const ny = pdy / pd;
@@ -4666,6 +4717,7 @@ function stepSecretAndWorldMechanics(state: SimState, rng: SeededRng): void {
               statue.radsStored = (statue.radsStored ?? 0) + pk.value;
               state.pickups.splice(i, 1);
               emitEvent(state, { type: 'sfx', sound: 'sndStatueXP', x: statue.x, y: statue.y, pitchJitter: 0.1 });
+              if (statue.radsStored >= 30) break;
             }
           }
         }

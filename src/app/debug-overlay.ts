@@ -361,7 +361,7 @@ export class DevPlaytestOverlay {
 
     this.statusEl.textContent = [
       `Area:   ${t.areaCode} (${t.biome}) · Loop ${t.loop}`,
-      `Rate:   ${t.fps} FPS / ${t.simHz} Hz sim (cap ${t.targetFps})`,
+      `Rate:   ${t.fps} FPS / ${t.simHz} Hz sim (${t.targetFps === 0 ? 'uncapped' : `cap ${t.targetFps}`})`,
       `Assets: ${assetLabel} (${assets.sprites} spr, ${assets.sounds} snd)`,
       `Seed:   ${seedLabel}`,
       `State:  ${t.screen} · HP ${Math.ceil(t.hp)}/${t.maxHp} · LV ${t.level} (${t.rads} rads)`,

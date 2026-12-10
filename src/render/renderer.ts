@@ -748,6 +748,20 @@ export class GameRenderer {
   private shockwaves: ShockwaveRing[] = [];
   private impactStars: ImpactStar[] = [];
   private dashGhosts: DashGhost[] = [];
+  private footDust: Array<{
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    color: string;
+    size: 1 | 2;
+    life: number;
+    maxLife: number;
+  }> = [];
+  private lastFootstepDustTick = -1;
+  private prevFootVx = 0;
+  private prevFootVy = 0;
+  private footStepSide: 1 | -1 = 1;
   private lastDashGhostTick = -10;
   private lastShotsFired = 0;
   private lastSlotFiredTick: [number, number] = [-1, -1];
@@ -1045,6 +1059,10 @@ export class GameRenderer {
     this.enemyFx.clear();
     this.muzzleFlashes = [];
     this.shockwaves = [];
+    this.footDust = [];
+    this.lastFootstepDustTick = -1;
+    this.prevFootVx = 0;
+    this.prevFootVy = 0;
     this.impactStars = [];
     this.dashGhosts = [];
     this.lastDashGhostTick = -10;
@@ -2035,6 +2053,71 @@ export class GameRenderer {
       }
     }
 
+    // Emit crisp world-anchored 1x floor footstep dust flecks on stride, start launch, brake, and reversal (renderer-only, zero SimState mutation)
+    if (curTick !== this.lastFootstepDustTick) {
+      this.lastFootstepDustTick = curTick;
+      const pl = state.player;
+      if (pl.alive && !pl.shielding && state.phase === 'playing') {
+        const vx = pl.vx;
+        const vy = pl.vy;
+        const spd = Math.hypot(vx, vy);
+        const prevSpd = Math.hypot(this.prevFootVx, this.prevFootVy);
+        const launched = prevSpd < 0.5 && spd >= 1.8;
+        const braked = prevSpd >= 2.2 && spd < 1.5;
+        const reversed = prevSpd >= 1.8 && spd >= 1.8 && vx * this.prevFootVx + vy * this.prevFootVy < -1.5;
+        const stride = !pl.rolling && spd >= 1.8 && curTick % 6 === 0;
+        const rollKick = pl.rolling && curTick % 3 === 0;
+        if (launched || braked || reversed || stride || rollKick) {
+          const dustColor = this.getBiomeFootDustColor(state.biome);
+          const refVx = braked ? this.prevFootVx : vx;
+          const refVy = braked ? this.prevFootVy : vy;
+          const refLen = Math.hypot(refVx, refVy) || 1;
+          const nx = refVx / refLen;
+          const ny = refVy / refLen;
+          const px = -ny;
+          const py = nx;
+          const count = braked || reversed || launched ? 2 : 1;
+          for (let i = 0; i < count; i++) {
+            if (this.footDust.length >= 36) this.footDust.shift();
+            const side = count === 2 ? (i === 0 ? -1 : 1) : this.footStepSide;
+            if (count === 1) this.footStepSide = this.footStepSide === 1 ? -1 : 1;
+            const spread = (this.nextFxHash() - 0.5) * 0.45;
+            const kickBack = braked ? 0.38 : reversed ? -0.35 : -0.26;
+            const life = braked || reversed ? 7 : 6;
+            this.footDust.push({
+              x: pl.x - nx * 2.2 + px * side * 2.2 + (this.nextFxHash() - 0.5) * 1.2,
+              y: pl.y + 4.8 - ny * 1.4 + py * side * 1.2,
+              vx: nx * refLen * kickBack + px * side * (0.28 + spread),
+              vy: ny * refLen * kickBack + py * side * (0.18 + spread) - 0.08,
+              color: dustColor,
+              size: (braked || reversed || rollKick) && i === 0 ? 2 : 1,
+              life,
+              maxLife: life,
+            });
+          }
+        }
+        this.prevFootVx = vx;
+        this.prevFootVy = vy;
+      } else {
+        this.prevFootVx = 0;
+        this.prevFootVy = 0;
+      }
+    }
+
+    // Advance ground-anchored player footstep dust flecks
+    for (let i = this.footDust.length - 1; i >= 0; i--) {
+      const d = this.footDust[i]!;
+      d.x += d.vx * ticks;
+      d.y += d.vy * ticks;
+      const damp = Math.pow(0.76, ticks);
+      d.vx *= damp;
+      d.vy *= damp;
+      d.life -= ticks;
+      if (d.life <= 0) {
+        this.footDust.splice(i, 1);
+      }
+    }
+
     // Update floating texts
     for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
       const ft = this.floatingTexts[i]!;
@@ -2281,6 +2364,7 @@ export class GameRenderer {
     this.renderSnareTraps(ctx, state, viewLeft, viewTop, w, h, worldSnap, alpha);
     this.renderPortalStrikeAim(ctx, state, worldSnap);
     this.renderGroundShadows(ctx, state, playerX, playerY, alpha, worldSnap, activeScale);
+    this.renderFootDust(ctx, viewLeft, viewTop, w, h);
     this.renderPickups(ctx, state, state.pickups, state.tick, worldSnap, alpha, activeScale);
     if (state.portal.active) {
       this.renderPortal(ctx, state, true);
@@ -2798,6 +2882,63 @@ export class GameRenderer {
     }
   }
 
+  private getBiomeFootDustColor(biome: BiomeId): string {
+    switch (biome) {
+      case 'desert':
+      case 'oasis':
+        return '#d6b888';
+      case 'sewers':
+      case 'pizza_sewers':
+        return '#78946e';
+      case 'scrapyard':
+        return '#b08b6a';
+      case 'caves':
+      case 'cursed_caves':
+        return '#a38bc0';
+      case 'frozen_city':
+        return '#dceeff';
+      case 'labs':
+        return '#8aa0a6';
+      case 'palace':
+      case 'vault':
+        return '#cbb886';
+      case 'jungle':
+        return '#869a60';
+      case 'hq':
+        return '#9eb4cc';
+      case 'mansion':
+      case 'crib':
+        return '#d4bf8a';
+      default:
+        return '#bfa380';
+    }
+  }
+
+  private renderFootDust(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    viewLeft: number,
+    viewTop: number,
+    w: number,
+    h: number,
+  ): void {
+    if (this.footDust.length === 0) return;
+    ctx.save();
+    for (let i = 0; i < this.footDust.length; i++) {
+      const d = this.footDust[i]!;
+      if (this.isOutsideView(d.x, d.y, 4, viewLeft, viewTop, w, h)) continue;
+      const t = Math.max(0, Math.min(1, d.life / d.maxLife));
+      ctx.globalAlpha = t * 0.58;
+      ctx.fillStyle = d.color;
+      // Snapped to native 1x logical world grid so puffs anchor cleanly to floor texels with zero mixels
+      const sz = d.size === 2 && t > 0.45 ? 2 : 1;
+      ctx.fillRect(Math.round(d.x), Math.round(d.y), sz, 1);
+      if (sz === 2) {
+        ctx.fillRect(Math.round(d.x), Math.round(d.y) + 1, 1, 1);
+      }
+    }
+    ctx.restore();
+  }
+
   private renderGroundShadows(
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
     state: SimState,
@@ -2809,7 +2950,7 @@ export class GameRenderer {
   ): void {
     ctx.save();
     // Authentic Nuclear Throne crisp flat centered 1x-pixel oval contact shadows directly beneath entities
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.40)';
     const drawOvalAt = (cx: number, cy: number, rx: number, ry: number): void => {
       if (pixelSnap) {
         fillPixelOval(ctx, Math.round(cx), Math.round(cy), rx, ry);
@@ -2821,9 +2962,17 @@ export class GameRenderer {
       }
     };
 
-    // Player shadow
+    // Player shadow: crisp grounded footprint with subtle dark boot-sole anchor (narrows slightly mid-roll)
     if (state.player.alive) {
-      drawOvalAt(playerX, this.snapCoord(playerY + 5, pixelSnap, activeScale), 6, 3);
+      const shadowY = this.snapCoord(playerY + 5, pixelSnap, activeScale);
+      const rolling = state.player.rolling;
+      ctx.fillStyle = rolling ? 'rgba(0, 0, 0, 0.34)' : 'rgba(0, 0, 0, 0.44)';
+      drawOvalAt(playerX, shadowY, rolling ? 5 : 6, rolling ? 2 : 3);
+      if (!rolling) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.24)';
+        drawOvalAt(playerX, shadowY, 4, 1);
+      }
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.40)';
     }
 
     // Enemy & Boss centered contact shadows
@@ -2846,7 +2995,7 @@ export class GameRenderer {
         ctx.translate(ex, ey + 4);
         drawPixelRing(ctx, 0, 0, ringPulse, 1, 4, Math.floor(this.renderTimeSec * 12));
         ctx.restore();
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.40)';
       }
     }
 

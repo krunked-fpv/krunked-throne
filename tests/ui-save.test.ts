@@ -207,16 +207,18 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
     expect(sm.wasRecoveredFromCorruption()).toBe(false);
   });
 
-  it('cycles and updates targetFps across 30/60/120 with synced classic30Fps and storage round-trip', () => {
+  it('cycles and updates targetFps across 30/60/90/120/uncapped with synced classic30Fps and storage round-trip', () => {
     const storage = new MockStorage();
     const sm = new SaveManager(storage);
 
     expect(formatTargetFpsLabel(30)).toContain('30');
     expect(formatTargetFpsLabel(60)).toContain('60');
+    expect(formatTargetFpsLabel(90)).toContain('90');
     expect(formatTargetFpsLabel(120)).toContain('120');
+    expect(formatTargetFpsLabel(0)).toContain('UNCAPPED');
 
-    // Full cycle starting from default 120: 120 -> 30 -> 60 -> 120
-    const expectedSequence: TargetFps[] = [30, 60, 120];
+    // Full cycle starting from default 120: 120 -> 0 (uncapped) -> 30 -> 60 -> 90 -> 120
+    const expectedSequence: TargetFps[] = [0, 30, 60, 90, 120];
     let current = sm.getData().render.targetFps;
     expect(current).toBe(120);
 
@@ -246,8 +248,16 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
     expect(sm.getData().render.targetFps).toBe(120);
     expect(sm.getData().render.classic30Fps).toBe(false);
 
-    // Invalid targetFps values in untrusted payloads sanitize cleanly
+    // String 'uncapped' migrates to 0, and invalid targetFps values in untrusted payloads sanitize cleanly
     expect(validateSaveData({ render: { targetFps: 90 } }).render).toMatchObject({
+      targetFps: 90,
+      classic30Fps: false,
+    });
+    expect(validateSaveData({ render: { targetFps: 'uncapped' } }).render).toMatchObject({
+      targetFps: 0,
+      classic30Fps: false,
+    });
+    expect(validateSaveData({ render: { targetFps: 75 } }).render).toMatchObject({
       targetFps: 120,
       classic30Fps: false,
     });

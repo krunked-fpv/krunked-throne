@@ -128,7 +128,7 @@ interface BuiltinRasterManifest {
  * procedural fallback bundle in browser environments while preserving fallback fonts,
  * biome floors/walls, Steam custom pack precedence, and strict TPAG bounds checks.
  */
-async function overlayBuiltinRasterAtlas(bundle: AssetBundle): Promise<AssetBundle> {
+export async function overlayBuiltinRasterAtlas(bundle: AssetBundle): Promise<AssetBundle> {
   if (typeof fetch !== 'function' || typeof Image === 'undefined') {
     return bundle;
   }

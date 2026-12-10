@@ -1133,7 +1133,8 @@ function tryPlacePropNear(
     const r = rng.range(minRad, maxRad);
     const px = anchorX + Math.cos(ang) * r;
     const py = anchorY + Math.sin(ang) * r;
-    if (isCircleOverlappingSolid(state.map, px, py, Math.min(radius, 7))) continue;
+    const wallClearance = solid ? radius + 8 : Math.min(radius, 7);
+    if (isCircleOverlappingSolid(state.map, px, py, wallClearance)) continue;
     if (!isPropSpotClear(state, px, py, 20, kind)) continue;
     addProp(state, kind, px, py, sprite, hp, radius, solid);
     return true;
@@ -1623,7 +1624,7 @@ function spawnBiomeProps(
           const r = rng.range(24, 58);
           const cx = anchor.x + Math.cos(ang) * r;
           const cy = anchor.y + Math.sin(ang) * r;
-          if (isCircleOverlappingSolid(map, cx, cy, 10)) continue;
+          if (isCircleOverlappingSolid(map, cx, cy, 20)) continue;
           if (!isPropSpotClear(state, cx, cy, 22, 'proto_statue')) continue;
           if (Math.hypot(cx - state.player.x, cy - state.player.y) < 96) continue;
           statuePos = { x: cx, y: cy };
@@ -1632,7 +1633,7 @@ function spawnBiomeProps(
       }
     }
     const pos = statuePos ?? findSafeFloorSpot(state, rng, 104, 12, 24, false);
-    const statue = addProp(state, 'proto_statue', pos.x, pos.y, 'sprProtoStatueIdle', 60, 12, true, {
+    const statue = addProp(state, 'proto_statue', pos.x, pos.y, 'sprProtoStatueIdle', 120, 12, true, {
       radsStored: 0,
     });
     rt.protoStatuePropId = statue.id;
@@ -1994,12 +1995,19 @@ function spawnBiomeProps(
 }
 
 function getEnemyCost(def: EnemyDef): number {
-  if (def.maxHp <= 6) return 2;
-  if (def.maxHp <= 14) return 3;
-  if (def.maxHp <= 24) return 4;
-  if (def.maxHp <= 38) return 6;
-  if (def.maxHp <= 56) return 8;
-  return 11;
+  let baseCost = 11;
+  if (def.maxHp <= 6) baseCost = 2;
+  else if (def.maxHp <= 14) baseCost = 3;
+  else if (def.maxHp <= 24) baseCost = 4;
+  else if (def.maxHp <= 38) baseCost = 6;
+  else if (def.maxHp <= 56) baseCost = 8;
+
+  // Threat-aware floors so fragile high-impact specialists aren't priced like Desert Maggots
+  if (def.id === 'necromancer') return Math.max(baseCost, 5);
+  if (def.id === 'sniper' || def.id === 'assassin' || def.id === 'jungle_assassin' || def.id === 'explo_freak') {
+    return Math.max(baseCost, 4);
+  }
+  return baseCost;
 }
 
 function getBiomePool(state: SimState): Array<{ def: EnemyDef; weight: number }> {

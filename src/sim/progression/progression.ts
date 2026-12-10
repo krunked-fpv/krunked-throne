@@ -667,7 +667,7 @@ function spawnRadOrLifeOrLoveCanister(
     opened: false,
     hurtFlashTicks: 0,
     sprite: 'sprRadChest',
-    radsStored: 14 + state.loop * 8,
+    radsStored: 11 + Math.max(1, Math.min(14, state.difficulty ?? 1)) + state.loop * 8,
   });
 }
 

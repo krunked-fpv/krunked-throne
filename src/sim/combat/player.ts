@@ -50,6 +50,15 @@ import {
 } from './helpers';
 import { stepProjectiles } from './projectiles';
 
+// Crisp retail-parity 30 Hz player traction constants (2 moving brake ticks -> full stop on tick 3, 1.82 px slide)
+export const PLAYER_GROUND_ACCEL = 0.9;
+export const PLAYER_GROUND_FRICTION = 0.34;
+export const PLAYER_STICKY_ACCEL = 0.76;
+export const PLAYER_STICKY_FRICTION = 0.3;
+export const PLAYER_ICE_ACCEL = 0.3;
+export const PLAYER_ICE_FRICTION = 0.85;
+export const PLAYER_STOP_SPEED_SQ = 0.16;
+
 // Tracks bonus free burst ticks per weapon slot (Y.V. Pop Pop/Brrrap stagger & Back 2 Bizniz)
 const slotFreeBurstShots = new WeakMap<WeaponSlotState, number>();
 const slotBurstInterval = new WeakMap<WeaponSlotState, number>();
@@ -2073,8 +2082,8 @@ export function stepPlayerAndCombat(
       const isSticky =
         !hasExtraFeet &&
         (state.biome === 'caves' || state.biome === 'cursed_caves' || state.biome === 'oasis');
-      const accel = isIce ? 0.28 : isSticky ? 0.65 : 0.78;
-      const friction = isIce ? 0.86 : 0.55;
+      const accel = isIce ? PLAYER_ICE_ACCEL : isSticky ? PLAYER_STICKY_ACCEL : PLAYER_GROUND_ACCEL;
+      const friction = isIce ? PLAYER_ICE_FRICTION : isSticky ? PLAYER_STICKY_FRICTION : PLAYER_GROUND_FRICTION;
       const terrainSpeedMult = isSticky ? 0.84 : 1.0;
 
       if (len > 0.01) {
@@ -2087,7 +2096,7 @@ export function stepPlayerAndCombat(
       } else {
         moveDx = player.vx * friction;
         moveDy = player.vy * friction;
-        if (moveDx * moveDx + moveDy * moveDy < 0.04) {
+        if (moveDx * moveDx + moveDy * moveDy < PLAYER_STOP_SPEED_SQ) {
           moveDx = 0;
           moveDy = 0;
         }

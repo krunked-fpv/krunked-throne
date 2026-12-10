@@ -29,6 +29,7 @@ import {
   loadAssets,
   loadCachedLocalBundle,
   loadLocalAssetsFromFiles,
+  overlayBuiltinRasterAtlas,
   saveCachedLocalAssets,
   setAssetModePreference,
   type AssetBundle,
@@ -374,6 +375,22 @@ const DEFAULT_IDLE_INPUT: InputFrame = {
   pausePressed: false,
 };
 
+/**
+ * Returns frame-pacing slot tolerance (seconds) tuned per TargetFps cap:
+ * - 0 (Uncapped): no throttling (renders every monitor refresh).
+ * - 120 Hz: generous 2.5 ms jitter window so 7-9.5 ms rAF callbacks never skip alternate frames.
+ * - 90 Hz: tight 1.0 ms (9% of 11.11 ms) window so native 90 Hz hits every refresh while
+ *   120 Hz (3/4), 144 Hz (5/8), and 240 Hz (3/8) retain exact fractional phase carry (90.0 FPS).
+ * - 30 / 60 Hz: 12% capped at 2.0 ms.
+ */
+export function computeRenderSlotTolerance(targetFps: TargetFps): number {
+  if (targetFps === 0) return 0;
+  const renderPeriod = 1 / targetFps;
+  if (targetFps >= 120) return Math.min(0.0025, renderPeriod * 0.28);
+  if (targetFps === 90) return Math.min(0.001, renderPeriod * 0.09);
+  return Math.min(0.002, renderPeriod * 0.12);
+}
+
 export class GameApp {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
@@ -426,6 +443,7 @@ export class GameApp {
   private hasCachedLocal = false;
   private hasServerSteam = false;
   private assetLoading = false;
+  private assetSwitchSeq = 0;
   private assetStatusText = '';
   private assetStatusUntilSec = 0;
   private lastPickerOpenMs = 0;
@@ -779,7 +797,8 @@ export class GameApp {
     this.presentationDt = 0;
     this.hasRenderedFirstFrame = false;
     const initRender = this.saveManager.getData().render;
-    this.measuredFps = initRender.targetFps ?? (initRender.classic30Fps ? 30 : 120);
+    const initTarget = initRender.targetFps ?? (initRender.classic30Fps ? 30 : 120);
+    this.measuredFps = initTarget === 0 ? 120 : initTarget;
 
     const frame = (ts: number): void => {
       const rawDt = Math.max(0, (ts - this.lastFrameMs) / 1000);
@@ -810,12 +829,13 @@ export class GameApp {
   }
 
   private consumeRenderSlot(dt: number, targetFps: TargetFps, force: boolean = false): boolean {
+    if (targetFps === 0) {
+      this.renderAccumulator = 0;
+      this.hasRenderedFirstFrame = true;
+      return true;
+    }
     const renderPeriod = 1 / targetFps;
-    // Allow generous jitter tolerance at 120 Hz so normal 7–9.5 ms rAF cadence never skips alternate frames
-    const tolerance =
-      targetFps >= 120
-        ? Math.min(0.0025, renderPeriod * 0.28)
-        : Math.min(0.002, renderPeriod * 0.12);
+    const tolerance = computeRenderSlotTolerance(targetFps);
     this.renderAccumulator += dt;
 
     if (force || !this.hasRenderedFirstFrame || this.renderAccumulator + tolerance >= renderPeriod) {
@@ -2093,7 +2113,7 @@ export class GameApp {
       }
 
       case 'use_builtin_art': {
-        this.switchToBuiltinAssets();
+        void this.switchToBuiltinAssets();
         break;
       }
 
@@ -2103,10 +2123,12 @@ export class GameApp {
       }
 
       case 'clear_local_cache': {
-        void clearCachedLocalAssets().then(() => {
+        void clearCachedLocalAssets().then(async () => {
           this.hasCachedLocal = false;
-          this.switchToBuiltinAssets();
-          this.setAssetStatus('@yCLEARED CUSTOM PACK CACHE - USING BUILT-IN ART', 4);
+          await this.switchToBuiltinAssets();
+          if (this.bundle.sourceMode === 'fallback') {
+            this.setAssetStatus('@yCLEARED CUSTOM PACK CACHE - USING BUILT-IN ART', 4);
+          }
         });
         break;
       }
@@ -2199,9 +2221,17 @@ export class GameApp {
     this.syncMusicRouting();
   }
 
-  private switchToBuiltinAssets(): void {
+  private async switchToBuiltinAssets(): Promise<void> {
+    const seq = ++this.assetSwitchSeq;
     setAssetModePreference('builtin');
-    this.swapAssetBundle(createFallbackBundle());
+    const fallback = createFallbackBundle();
+    fallback.origin = 'fallback';
+    const overlaid = await overlayBuiltinRasterAtlas(fallback);
+    if (seq !== this.assetSwitchSeq) {
+      overlaid.dispose?.();
+      return;
+    }
+    this.swapAssetBundle(overlaid);
     this.setAssetStatus(
       `@gKRUNKED ART PACK ACTIVE (${this.bundle.manifest.stats.spriteCount} SPRITES)`,
       4,
@@ -2210,11 +2240,16 @@ export class GameApp {
 
   private async switchToLocalAssets(): Promise<void> {
     if (this.assetLoading) return;
+    const seq = ++this.assetSwitchSeq;
     this.assetLoading = true;
     this.setAssetStatus('@yLOADING CUSTOM PACK...', 10);
     try {
       setAssetModePreference('local');
       const cached = await loadCachedLocalBundle();
+      if (seq !== this.assetSwitchSeq) {
+        cached?.dispose?.();
+        return;
+      }
       if (cached) {
         this.hasCachedLocal = true;
         this.swapAssetBundle(cached);
@@ -2225,6 +2260,10 @@ export class GameApp {
         return;
       }
       const fetched = await loadAssets('/nt-assets', { modePreference: 'local' });
+      if (seq !== this.assetSwitchSeq) {
+        fetched.dispose?.();
+        return;
+      }
       if (fetched.sourceMode === 'steam') {
         this.hasServerSteam = fetched.origin === 'steam-server';
         this.swapAssetBundle(fetched);
@@ -2237,7 +2276,9 @@ export class GameApp {
       this.setAssetStatus('@ySELECT YOUR CUSTOM PACK FOLDER', 5);
       this.openLocalFolderPicker();
     } catch (err) {
-      this.setAssetStatus(`@rCUSTOM PACK LOAD FAILED: ${String(err).slice(0, 40)}`, 6);
+      if (seq === this.assetSwitchSeq) {
+        this.setAssetStatus(`@rCUSTOM PACK LOAD FAILED: ${String(err).slice(0, 40)}`, 6);
+      }
     } finally {
       this.assetLoading = false;
     }
@@ -2245,12 +2286,19 @@ export class GameApp {
 
   private async handleLocalFolderSelected(files: FileList): Promise<void> {
     if (this.assetLoading) return;
+    const seq = ++this.assetSwitchSeq;
     this.assetLoading = true;
     this.setAssetStatus('@yPARSING CUSTOM PACK...', 30);
     try {
       const result = await loadLocalAssetsFromFiles(files, (msg) => {
-        this.setAssetStatus(`@y${msg.toUpperCase().slice(0, 48)}`, 30);
+        if (seq === this.assetSwitchSeq) {
+          this.setAssetStatus(`@y${msg.toUpperCase().slice(0, 48)}`, 30);
+        }
       });
+      if (seq !== this.assetSwitchSeq) {
+        result.bundle.dispose?.();
+        return;
+      }
       setAssetModePreference('local');
       this.swapAssetBundle(result.bundle);
       void saveCachedLocalAssets(result.rawCachePayload).then((ok) => {

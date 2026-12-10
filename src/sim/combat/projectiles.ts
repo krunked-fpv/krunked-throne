@@ -115,7 +115,7 @@ function computeProjectileKnockback(proj: ProjectileEntity): number {
     case 'splinter':
       return 4.8;
     case 'shell':
-      return 4.2;
+      return 4.6;
     case 'disc':
       return 6.4;
     case 'plasma':
@@ -1507,7 +1507,10 @@ export function stepProjectiles(
         );
         if (hit.hit) {
           proj.hitIds.push(prop.id);
-          damageProp(state, prop, proj.team === 'player' ? proj.damage : Math.max(1, Math.min(3, proj.damage)), rng);
+          // Proto Statues still block enemy fire as cover, but only player damage wakes/shatters them (NT parity)
+          if (proj.team === 'player' || prop.kind !== 'proto_statue') {
+            damageProp(state, prop, proj.team === 'player' ? proj.damage : Math.max(1, Math.min(3, proj.damage)), rng);
+          }
           if (proj.pierce > 0) {
             proj.pierce -= 1;
           } else {

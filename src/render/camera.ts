@@ -7,6 +7,7 @@ import {
 
 export const CAMERA_MAX_LOOKAHEAD = 48;
 export const CAMERA_LOOKAHEAD_FACTOR = 0.25;
+export const CAMERA_FOLLOW_RATE = 0.58; // per 30 Hz sim tick (tight grounded tracking; tau ~38ms vs legacy 77ms)
 export const CAMERA_KICK_DECAY = 0.72; // multiplicative decay per 30 Hz sim tick
 export const CAMERA_TRAUMA_DECAY_PER_SEC = 1.85;
 export const CAMERA_MAX_SHAKE_PX = 14;
@@ -162,10 +163,17 @@ export class CameraController {
       this.y = this.targetY;
       this.initialized = true;
     } else {
-      // Snappy Nuclear Throne follow smoothing (tight follow, frame-rate independent)
-      const followRate = 1 - Math.pow(1 - 0.35, Math.max(0.01, ticks));
-      this.x += (this.targetX - this.x) * followRate;
-      this.y += (this.targetY - this.y) * followRate;
+      // Snappy Nuclear Throne follow smoothing (grounded follow without sluggish sub-texel float)
+      const dx = this.targetX - this.x;
+      const dy = this.targetY - this.y;
+      if (dx * dx + dy * dy < 0.0004) {
+        this.x = this.targetX;
+        this.y = this.targetY;
+      } else {
+        const followRate = 1 - Math.pow(1 - CAMERA_FOLLOW_RATE, Math.max(0.01, ticks));
+        this.x += dx * followRate;
+        this.y += dy * followRate;
+      }
     }
 
     // Multiplicative recoil kick decay (0.72 per 30 Hz sim tick)

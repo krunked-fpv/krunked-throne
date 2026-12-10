@@ -1,5 +1,5 @@
 export type { AssetBundle, AssetBundleOrigin, LoadAssetsOptions, TextureImageSource } from './loader';
-export { loadAssets, loadManifestNode } from './loader';
+export { loadAssets, loadManifestNode, overlayBuiltinRasterAtlas } from './loader';
 export { createFallbackBundle, createFallbackManifest } from './fallback';
 export type { DataWinParseResult, LocalAssetResult } from './browser-extractor';
 export {

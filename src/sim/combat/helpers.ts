@@ -701,7 +701,9 @@ export function spawnExplosion(
     const dy = prop.y - y;
     const reach = effectiveRadius + prop.radius;
     if (dx * dx + dy * dy <= reach * reach) {
-      damageProp(state, prop, Math.max(4, Math.round(damage * 0.5)), rng);
+      if (team !== 'enemy' || prop.kind !== 'proto_statue') {
+        damageProp(state, prop, Math.max(4, Math.round(damage * 0.5)), rng);
+      }
     }
   }
 
@@ -1327,17 +1329,25 @@ export function applyDamageToEnemy(
   const dualCursed = Boolean(player.weapons[0]?.cursed && player.weapons[1]?.cursed);
   if (state.crown !== 'guns') {
     const activeWep = getWeaponDef(player.weapons[player.activeSlot]?.weaponId ?? 'revolver');
-    const isRangedActive = activeWep.ammoType !== 'melee' && player.ammoMax[activeWep.ammoType] > 0;
+    const secondarySlot = player.weapons[player.activeSlot === 0 ? 1 : 0];
+    const secondaryWep = secondarySlot ? getWeaponDef(secondarySlot.weaponId) : null;
+    const preferredAmmoType =
+      activeWep.ammoType !== 'melee'
+        ? activeWep.ammoType
+        : secondaryWep && secondaryWep.ammoType !== 'melee'
+          ? secondaryWep.ammoType
+          : null;
+    const isRangedActive = preferredAmmoType !== null && player.ammoMax[preferredAmmoType] > 0;
     const ammoFill = isRangedActive
-      ? Math.min(1, player.ammo[activeWep.ammoType] / player.ammoMax[activeWep.ammoType])
+      ? Math.min(1, player.ammo[preferredAmmoType] / player.ammoMax[preferredAmmoType])
       : 0.5;
     const isCritLowAmmo = isRangedActive && ammoFill < 0.2;
     const scarcityBoost = 1 + (1 - ammoFill) * 0.65 + (isCritLowAmmo ? 0.45 : 0);
     const activeAffinity = isCritLowAmmo ? 0.8 : 0.65;
     if (rng.chance(0.11 * scarcityBoost * dropMult)) {
       const chosenAmmo =
-        activeWep.ammoType !== 'melee' && rng.chance(activeAffinity)
-          ? activeWep.ammoType
+        preferredAmmoType !== null && rng.chance(activeAffinity)
+          ? preferredAmmoType
           : rng.pick(NON_MELEE_AMMO_TYPES);
       if (dualCursed) {
         spawnPickup(

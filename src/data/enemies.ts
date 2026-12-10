@@ -647,7 +647,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     id: 'wolf',
     name: 'Snow Wolf',
     biomes: ['frozen_city'],
-    maxHp: 24,
+    maxHp: 15,
     moveSpeed: 2.3,
     contactDamage: 2,
     radius: 8,
@@ -723,7 +723,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.65,
     contactDamage: 3,
     radius: 6,
-    radDrop: 1,
+    radDrop: 2,
     aiArchetype: 'freak',
     sprites: {
       idle: 'sprFreak1Idle',

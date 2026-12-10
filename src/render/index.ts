@@ -23,6 +23,7 @@ export {
 } from './sprites';
 
 export {
+  CAMERA_FOLLOW_RATE,
   CAMERA_KICK_DECAY,
   CAMERA_LOOKAHEAD_FACTOR,
   CAMERA_MAX_LOOKAHEAD,

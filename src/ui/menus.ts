@@ -2181,22 +2181,26 @@ export function computeCampfireDetailsLayout(
   return tryFit(0, 3);
 }
 
+export const TARGET_FPS_CYCLE: readonly TargetFps[] = [30, 60, 90, 120, 0];
+
 /**
- * Cycles target render framerate through 30 -> 60 -> 120 -> 30.
+ * Cycles target render framerate through 30 -> 60 -> 90 -> 120 -> Uncapped (0) -> 30.
  */
-export function cycleTargetFps(current: TargetFps): TargetFps {
-  if (current === 30) return 60;
-  if (current === 60) return 120;
-  return 30;
+export function cycleTargetFps(current: TargetFps, direction: 1 | -1 = 1): TargetFps {
+  const idx = TARGET_FPS_CYCLE.indexOf(current);
+  if (idx === -1) return 120;
+  return TARGET_FPS_CYCLE[(idx + direction + TARGET_FPS_CYCLE.length) % TARGET_FPS_CYCLE.length]!;
 }
 
 /**
- * Formats the Options screen 3-state FPS toggle button label.
+ * Formats the Options screen FPS toggle button label across all caps.
  */
 export function formatTargetFpsLabel(targetFps: TargetFps): string {
   if (targetFps === 30) return 'FPS: @y30 CLASSIC';
   if (targetFps === 60) return 'FPS: @g60 SMOOTH';
-  return 'FPS: @b120 ULTRA';
+  if (targetFps === 90) return 'FPS: @g90 CRISP';
+  if (targetFps === 120) return 'FPS: @b120 ULTRA';
+  return 'FPS: @bUNCAPPED';
 }
 
 /**
@@ -2763,7 +2767,7 @@ export class MenuSystem {
           actions.push({ type: 'ui_sfx', sound: 'sndClick' });
         } else if (this.focusedIndex === 1) {
           const curFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : 120);
-          const nextFps = cycleTargetFps(curFps);
+          const nextFps = cycleTargetFps(curFps, dir);
           actions.push({
             type: 'update_render',
             partial: { targetFps: nextFps, classic30Fps: nextFps === 30 },
@@ -5448,7 +5452,7 @@ export class MenuSystem {
         y,
         colSpan,
         'FRAMERATE',
-        `${curTargetFps}`,
+        curTargetFps === 0 ? 'UNCAPPED' : `${curTargetFps}`,
         () => {
           const nextFps = cycleTargetFps(curTargetFps);
           return {

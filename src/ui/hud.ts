@@ -1363,8 +1363,11 @@ export class HudRenderer {
     // Optional FPS counter ONLY when explicitly enabled in Options
     if (renderSettings.showFps) {
       const targetFps = renderSettings.targetFps ?? (renderSettings.classic30Fps ? 30 : 120);
-      const fpsColor = fps >= Math.min(55, targetFps * 0.85) ? '@g' : fps >= 28 ? '@y' : '@r';
-      this.fonts.draw(ctx, `${fpsColor}${Math.round(fps)}/${targetFps}`, width - 4, topY + 19, 'fntSmall', {
+      const isUncapped = targetFps === 0;
+      const greenFloor = isUncapped ? 55 : Math.min(55, targetFps * 0.85);
+      const fpsColor = fps >= greenFloor ? '@g' : fps >= 28 ? '@y' : '@r';
+      const label = isUncapped ? `${fpsColor}${Math.round(fps)} FPS` : `${fpsColor}${Math.round(fps)}/${targetFps}`;
+      this.fonts.draw(ctx, label, width - 4, topY + 19, 'fntSmall', {
         align: 'right',
         outline: true,
       });

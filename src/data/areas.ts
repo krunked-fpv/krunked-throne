@@ -170,7 +170,7 @@ export const AREAS: Record<AreaCode, AreaDef> = {
     bossMusicTrack: 'mus/Boss2',
     targetFloors: 375,
     walkerCount: 4,
-    enemyBudgetBase: 44,
+    enemyBudgetBase: 40,
     weaponTierBase: 6,
   },
   '4-1': {
@@ -251,7 +251,7 @@ export const AREAS: Record<AreaCode, AreaDef> = {
     bossMusicTrack: 'mus/Boss3',
     targetFloors: 395,
     walkerCount: 4,
-    enemyBudgetBase: 52,
+    enemyBudgetBase: 48,
     weaponTierBase: 9,
   },
   '6-1': {
@@ -270,7 +270,7 @@ export const AREAS: Record<AreaCode, AreaDef> = {
     ambienceTrack: 'amb/6',
     targetFloors: 330,
     walkerCount: 4,
-    enemyBudgetBase: 58,
+    enemyBudgetBase: 64,
     weaponTierBase: 10,
   },
   '7-1': {

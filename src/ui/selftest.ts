@@ -599,20 +599,24 @@ function testVisualUiParityFixes(): void {
       !optMock.fillTexts.some((t) => t.includes('#')),
       'Options AIM button must not contain raw # newline markup',
     );
-    // Default save has targetFps=120 -> clicking cycles 120 -> 30
+    // Default save has targetFps=120 -> clicking cycles 120 -> 0 (uncapped)
     assert.deepEqual(fpsBtn.onActivate(), {
       type: 'update_render',
-      partial: { targetFps: 30, classic30Fps: true },
+      partial: { targetFps: 0, classic30Fps: false },
     });
   }
 
-  // 3-state FPS cycling & formatting
+  // 5-state FPS cycling & formatting (30 / 60 / 90 / 120 / Uncapped)
   assert.equal(cycleTargetFps(30), 60);
-  assert.equal(cycleTargetFps(60), 120);
-  assert.equal(cycleTargetFps(120), 30);
+  assert.equal(cycleTargetFps(60), 90);
+  assert.equal(cycleTargetFps(90), 120);
+  assert.equal(cycleTargetFps(120), 0);
+  assert.equal(cycleTargetFps(0), 30);
   assert.equal(formatTargetFpsLabel(30), 'FPS: @y30 CLASSIC');
   assert.equal(formatTargetFpsLabel(60), 'FPS: @g60 SMOOTH');
+  assert.equal(formatTargetFpsLabel(90), 'FPS: @g90 CRISP');
   assert.equal(formatTargetFpsLabel(120), 'FPS: @b120 ULTRA');
+  assert.equal(formatTargetFpsLabel(0), 'FPS: @bUNCAPPED');
 
   // Game Over fallback corpse frame resolves to last frame (never frame 0 flash when multi-frame)
   assert.equal(resolveCorpseFrame(1), 0);

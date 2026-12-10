@@ -183,7 +183,13 @@ function isAreaCode(v: unknown): v is AreaCode {
 }
 
 function isTargetFps(v: unknown): v is TargetFps {
-  return v === 30 || v === 60 || v === 120;
+  return v === 30 || v === 60 || v === 90 || v === 120 || v === 0;
+}
+
+function normalizeTargetFps(v: unknown): TargetFps | null {
+  if (isTargetFps(v)) return v;
+  if (typeof v === 'string' && v.trim().toLowerCase() === 'uncapped') return 0;
+  return null;
 }
 
 function isTouchControlsMode(v: unknown): v is TouchControlsMode {
@@ -364,11 +370,13 @@ export function validateSaveData(raw: unknown): SaveData {
       ? Math.max(0, Math.min(8, Math.floor(renderRaw.crosshairStyle)))
       : def.render.crosshairStyle;
 
-  const targetFps: TargetFps = isTargetFps(renderRaw.targetFps)
-    ? renderRaw.targetFps
-    : typeof renderRaw.classic30Fps === 'boolean'
-      ? (renderRaw.classic30Fps ? 30 : 120)
-      : def.render.targetFps;
+  const parsedTargetFps = normalizeTargetFps(renderRaw.targetFps);
+  const targetFps: TargetFps =
+    parsedTargetFps !== null
+      ? parsedTargetFps
+      : typeof renderRaw.classic30Fps === 'boolean'
+        ? (renderRaw.classic30Fps ? 30 : 120)
+        : def.render.targetFps;
 
   const smoothInterpolation =
     renderRaw.smoothInterpolation !== undefined
