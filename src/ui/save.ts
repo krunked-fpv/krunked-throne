@@ -1,16 +1,17 @@
-import type {
-  AreaCode,
-  AudioSettings,
-  ControlSettings,
-  CrownId,
-  KeyBindings,
-  MusicMode,
-  MutantId,
-  MutantSaveProgress,
-  RenderSettings,
-  SaveData,
-  TargetFps,
-  TouchControlsMode,
+import {
+  DEFAULT_MUSIC_VOLUME,
+  type AreaCode,
+  type AudioSettings,
+  type ControlSettings,
+  type CrownId,
+  type KeyBindings,
+  type MusicMode,
+  type MutantId,
+  type MutantSaveProgress,
+  type RenderSettings,
+  type SaveData,
+  type TargetFps,
+  type TouchControlsMode,
 } from '@/contracts';
 import {
   DEFAULT_CONTROL_SETTINGS,
@@ -23,6 +24,8 @@ import { ALL_AREA_CODES, ALL_CROWN_IDS, ALL_MUTANT_IDS } from './data-provider';
 export const SAVE_STORAGE_KEY = 'krunked_throne_save_v1';
 export const LEGACY_SAVE_STORAGE_KEY = 'nt_cleanroom_save_v1';
 export const SAVE_SCHEMA_VERSION = 1;
+export { DEFAULT_MUSIC_VOLUME };
+export const LEGACY_DEFAULT_MUSIC_VOLUME = 0.65;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -230,6 +233,7 @@ export function createDefaultSaveData(): SaveData {
 
   return {
     version: SAVE_SCHEMA_VERSION,
+    musicVolumeDefaultMigrated: true,
     selectedMutant: 'fish',
     selectedSkins: {},
     selectedCrown: 'none',
@@ -243,7 +247,7 @@ export function createDefaultSaveData(): SaveData {
     audio: {
       masterVolume: 0.8,
       sfxVolume: 0.9,
-      musicVolume: 0.65,
+      musicVolume: DEFAULT_MUSIC_VOLUME,
       ambienceVolume: 0.5,
       muted: false,
       musicMode: 'full',
@@ -395,8 +399,18 @@ export function validateSaveData(raw: unknown): SaveData {
       ? boolVal(renderRaw.pixelSnap, !smoothInterpolation)
       : false;
 
+  const musicVolumeDefaultMigrated = obj.musicVolumeDefaultMigrated === true;
+  const rawMusicVolume = clamp01(audioRaw.musicVolume, def.audio.musicVolume);
+  // One-time migration: pre-migration saves still sitting on the previous 65% default move to 10%,
+  // while explicit overrides (including 0% muted, or 65% chosen post-migration) are preserved.
+  const musicVolume =
+    !musicVolumeDefaultMigrated && audioRaw.musicVolume === LEGACY_DEFAULT_MUSIC_VOLUME
+      ? def.audio.musicVolume
+      : rawMusicVolume;
+
   return {
     version: SAVE_SCHEMA_VERSION,
+    musicVolumeDefaultMigrated: true,
     selectedMutant: isMutantId(obj.selectedMutant) ? obj.selectedMutant : def.selectedMutant,
     selectedSkins,
     selectedCrown: isCrownId(obj.selectedCrown) ? obj.selectedCrown : def.selectedCrown,
@@ -410,7 +424,7 @@ export function validateSaveData(raw: unknown): SaveData {
     audio: {
       masterVolume: clamp01(audioRaw.masterVolume, def.audio.masterVolume),
       sfxVolume: clamp01(audioRaw.sfxVolume, def.audio.sfxVolume),
-      musicVolume: clamp01(audioRaw.musicVolume, def.audio.musicVolume),
+      musicVolume,
       ambienceVolume: clamp01(audioRaw.ambienceVolume, def.audio.ambienceVolume),
       muted: boolVal(audioRaw.muted, def.audio.muted),
       // Saves written before MUSIC MODE existed (or with garbage in the field) migrate to FULL OST.
@@ -506,6 +520,7 @@ export class SaveManager {
     this.recoveredFromCorruption = false;
     try {
       let raw = this.storage.getItem(this.key);
+      const fromPrimaryKey = Boolean(raw);
       if (!raw && this.key === SAVE_STORAGE_KEY) {
         raw = this.storage.getItem(LEGACY_SAVE_STORAGE_KEY);
       }
@@ -520,7 +535,19 @@ export class SaveManager {
         this.save();
         return this.data;
       }
+      const parsedObj = parsed as Record<string, unknown>;
+      const parsedAudio =
+        parsedObj.audio && typeof parsedObj.audio === 'object'
+          ? (parsedObj.audio as Record<string, unknown>)
+          : null;
+      const shouldPersistMigration =
+        fromPrimaryKey &&
+        parsedObj.musicVolumeDefaultMigrated !== true &&
+        parsedAudio?.musicVolume === LEGACY_DEFAULT_MUSIC_VOLUME;
       this.data = validateSaveData(parsed);
+      if (shouldPersistMigration) {
+        this.save();
+      }
       return this.data;
     } catch {
       this.recoveredFromCorruption = true;

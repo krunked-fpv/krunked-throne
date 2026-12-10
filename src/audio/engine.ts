@@ -10,11 +10,12 @@
  * - Seamless dual-mode execution: Web Audio API in browser, safe zero-dependency tracker in Node.
  */
 
-import type {
-  AmmoType,
-  AssetManifest,
-  AudioSettings,
-  SimEvent,
+import {
+  DEFAULT_MUSIC_VOLUME,
+  type AmmoType,
+  type AssetManifest,
+  type AudioSettings,
+  type SimEvent,
 } from '@/contracts';
 import { playSynthSound } from './synth-fallback';
 import { SFX_RATE_JITTER_MAX } from './synth-sfx';
@@ -37,7 +38,7 @@ type ExtendedAudioSimEvent =
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   masterVolume: 0.8,
   sfxVolume: 0.8,
-  musicVolume: 0.7,
+  musicVolume: DEFAULT_MUSIC_VOLUME,
   ambienceVolume: 0.6,
   muted: false,
   musicMode: 'full',

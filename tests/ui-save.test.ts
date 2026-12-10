@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_MUSIC_VOLUME,
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH_16_9,
   LOGICAL_WIDTH_4_3,
@@ -7,16 +8,21 @@ import {
   type KeyBindings,
   type TargetFps,
 } from '@/contracts';
+import { createFallbackBundle } from '@/assets';
+import { AudioEngine, DEFAULT_AUDIO_SETTINGS } from '@/audio';
 import {
   CAMERA_KICK_DECAY,
   CAMERA_MAX_LOOKAHEAD,
   CAMERA_MAX_SHAKE_PX,
   CameraController,
 } from '@/render';
-import { InputManager, clientToLogicalCanvas } from '@/input';
+import { InputManager, clientToLogicalCanvas, type MenuInputSnapshot } from '@/input';
 import {
   ALL_MUTANT_IDS,
+  DEFAULT_UI_DATA_PROVIDER,
+  LEGACY_DEFAULT_MUSIC_VOLUME,
   LEGACY_SAVE_STORAGE_KEY,
+  MenuSystem,
   SAVE_STORAGE_KEY,
   SaveManager,
   createDefaultSaveData,
@@ -110,6 +116,7 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
     expect(loaded.selectedCrown).toBe('blood');
     expect(loaded.useGoldenWeapon).toBe(true);
     expect(loaded.audio.masterVolume).toBe(0.55);
+    expect(loaded.audio.musicVolume).toBe(0.25);
     expect(loaded.audio.muted).toBe(true);
     expect(loaded.render.widescreen).toBe(true);
     expect(loaded.render.crosshairStyle).toBe(5);
@@ -395,6 +402,113 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
       activeAlt: 'Space',
     });
     expect(new Set(Object.values(dedup)).size).toBe(8);
+  });
+
+  it('defaults musicVolume to 0.1 (10%), migrates legacy 0.65 once, preserves explicit overrides, and steps 0%..100% cleanly', () => {
+    expect(DEFAULT_MUSIC_VOLUME).toBe(0.1);
+    expect(createDefaultSaveData().audio.musicVolume).toBe(0.1);
+    expect(createDefaultSaveData().musicVolumeDefaultMigrated).toBe(true);
+    expect(DEFAULT_AUDIO_SETTINGS.musicVolume).toBe(0.1);
+    expect(new AudioEngine().settings.musicVolume).toBe(0.1);
+
+    // Pre-migration save still on legacy 0.65 default migrates once to 0.1 and persists the flag
+    const legacyDefaultStorage = new MockStorage();
+    legacyDefaultStorage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        audio: {
+          masterVolume: 0.8,
+          sfxVolume: 0.9,
+          musicVolume: LEGACY_DEFAULT_MUSIC_VOLUME,
+          ambienceVolume: 0.5,
+          muted: false,
+          musicMode: 'full',
+        },
+      }),
+    );
+    const smMigrated = new SaveManager(legacyDefaultStorage);
+    expect(smMigrated.getData().audio.musicVolume).toBe(0.1);
+    expect(smMigrated.getData().musicVolumeDefaultMigrated).toBe(true);
+    const persisted = JSON.parse(legacyDefaultStorage.getItem(SAVE_STORAGE_KEY)!);
+    expect(persisted.audio.musicVolume).toBe(0.1);
+    expect(persisted.musicVolumeDefaultMigrated).toBe(true);
+
+    // Explicitly choosing 0.65 (65%) AFTER migration is preserved across reloads
+    smMigrated.updateAudio({ musicVolume: 0.65 });
+    expect(new SaveManager(legacyDefaultStorage).getData().audio.musicVolume).toBe(0.65);
+
+    // Pre-migration explicit overrides (muted 0, custom 0.25, full 1.0) are untouched
+    for (const customVolume of [0, 0.25, 0.7, 1]) {
+      const storage = new MockStorage();
+      storage.setItem(
+        SAVE_STORAGE_KEY,
+        JSON.stringify({ version: 1, audio: { musicVolume: customVolume } }),
+      );
+      expect(new SaveManager(storage).getData().audio.musicVolume).toBe(customVolume);
+    }
+
+    // Legacy storage key at 0.65 also migrates to 0.1 on read without eagerly writing primary key
+    const legacyKeyStorage = new MockStorage();
+    legacyKeyStorage.setItem(
+      LEGACY_SAVE_STORAGE_KEY,
+      JSON.stringify({ version: 1, audio: { musicVolume: LEGACY_DEFAULT_MUSIC_VOLUME } }),
+    );
+    expect(new SaveManager(legacyKeyStorage).getData().audio.musicVolume).toBe(0.1);
+    expect(legacyKeyStorage.getItem(SAVE_STORAGE_KEY)).toBeNull();
+
+    // Options -> MUSIC VOL displays 10% at default and steps cleanly down to 0% and up to 100%
+    const drawnTexts: string[] = [];
+    const ctx = new Proxy({} as Record<string, unknown>, {
+      get: (t, p: string) =>
+        t[p] ??
+        (p === 'fillText'
+          ? (text: string) => drawnTexts.push(text)
+          : p === 'measureText'
+            ? () => ({ width: 10 })
+            : p === 'canvas'
+              ? { width: LOGICAL_WIDTH_4_3, height: LOGICAL_HEIGHT }
+              : () => undefined),
+      set: (t, p: string, v) => ((t[p] = v), true),
+    }) as unknown as CanvasRenderingContext2D;
+    const menus = new MenuSystem(createFallbackBundle(), DEFAULT_UI_DATA_PROVIDER);
+    const save = createDefaultSaveData();
+    const optCtx = {
+      screen: 'options' as const,
+      save,
+      simState: null,
+      width: LOGICAL_WIDTH_4_3,
+      height: LOGICAL_HEIGHT,
+      timeSec: 0,
+      returnScreenFromOptions: 'title' as const,
+    };
+    menus.render(ctx, optCtx);
+    expect(drawnTexts).toContain('10%');
+
+    const press = (p: Partial<MenuInputSnapshot>) =>
+      menus.update({ pointer: { x: -1, y: -1 }, ...p } as unknown as MenuInputSnapshot, optCtx);
+    for (let i = 0; i < 8; i++) press({ navDown: true });
+    expect(menus.getFocusedIndex()).toBe(8);
+
+    const applyStep = (dir: 'left' | 'right') => {
+      const actions = press(dir === 'left' ? { navLeft: true } : { navRight: true });
+      const act = actions.find((a) => a.type === 'update_audio' && a.partial.musicVolume !== undefined);
+      expect(act).toBeDefined();
+      if (act && act.type === 'update_audio' && act.partial.musicVolume !== undefined) {
+        save.audio.musicVolume = act.partial.musicVolume;
+      }
+      return save.audio.musicVolume;
+    };
+
+    expect(applyStep('left')).toBe(0.05);
+    expect(applyStep('left')).toBe(0);
+    expect(applyStep('left')).toBe(0);
+
+    for (let step = 1; step <= 20; step++) {
+      expect(applyStep('right')).toBe(Math.round(step * 5) / 100);
+    }
+    expect(save.audio.musicVolume).toBe(1);
+    expect(applyStep('right')).toBe(1);
   });
 });
 

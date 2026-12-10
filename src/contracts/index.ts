@@ -1015,6 +1015,8 @@ export interface SimState {
 // 4. AUDIO, RENDER, UI, SAVE & PLAYTEST BRIDGE CONTRACTS
 // ============================================================================
 
+export const DEFAULT_MUSIC_VOLUME = 0.1;
+
 /** FULL OST = music + ambience, AMBIENCE = wind/fire/drips only, OFF = neither. SFX are unaffected. */
 export type MusicMode = 'full' | 'ambience' | 'off';
 
@@ -1077,6 +1079,8 @@ export interface MutantSaveProgress {
 
 export interface SaveData {
   version: number;
+  /** Set once the legacy 65% default musicVolume migration to DEFAULT_MUSIC_VOLUME (10%) has run. */
+  musicVolumeDefaultMigrated?: boolean;
   selectedMutant: MutantId;
   selectedSkins: Partial<Record<MutantId, 'a' | 'b'>>;
   selectedCrown: CrownId;
