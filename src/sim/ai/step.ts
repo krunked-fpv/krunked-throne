@@ -14,13 +14,21 @@ import {
   stepParticles,
   stepPickups,
   stepPortal,
+  type PhysicsCombatHooks,
 } from '@/sim/core';
-import { NON_MELEE_AMMO_TYPES, spawnPickup, stepPlayerAndCombat } from '@/sim/combat';
+import {
+  NON_MELEE_AMMO_TYPES,
+  applyDamageToEnemy,
+  applyDamageToPlayer,
+  spawnPickup,
+  stepPlayerAndCombat,
+} from '@/sim/combat';
 import {
   applyMutationSelection,
   checkPortalTrigger,
   loadAreaIntoState,
   pickTierWeaponId,
+  triggerCribExitPortal,
 } from '@/sim/progression';
 import {
   getAreaRuntime,
@@ -29,7 +37,7 @@ import {
   populateAreaEntities,
 } from '@/sim/entities';
 import { openBossPortal, triggerThroneVictory } from './bosses';
-import { stepEntitiesAndAi, wakeVaultStatues } from './enemies';
+import { processSpecialDeaths, stepEntitiesAndAi, wakeVaultStatues } from './enemies';
 
 /**
  * Syncs prevX/prevY to current x/y across all interpolated entities so 60/120 FPS rendering
@@ -135,17 +143,14 @@ function handleSecretInteractions(state: SimState, input: InputFrame, rng: Seede
   const player = state.player;
   const rt = getAreaRuntime(state);
 
-  // 0A. Y.V.'s Crib (`$$$`): [E] on any parked Golden Car (`venuz_car_exit`) returns to cribReturnArea!
+  // 0A. Y.V.'s Crib (`$$$`): [E] on any parked Golden Car (`venuz_car_exit`) exits via triggerCribExitPortal
+  // so cribReturnLoopMap, pending level-ups, Patience, and portal transition hooks all execute cleanly!
   if (state.areaCode === '$$$') {
     for (let i = 0; i < state.props.length; i++) {
       const p = state.props[i]!;
       if (p.kind !== 'venuz_car_exit') continue;
       if (Math.hypot(player.x - p.x, player.y - p.y) <= 38) {
-        const target = state.cribReturnArea ?? '1-1';
-        state.cribReturnArea = null;
-        emitEvent(state, { type: 'sfx', sound: 'sndPortalClose', x: p.x, y: p.y });
-        loadAreaIntoState(state, target, state.loop, populateAreaEntities);
-        return true;
+        return triggerCribExitPortal(state, p.x, p.y);
       }
     }
   }
@@ -363,6 +368,12 @@ export function stepSimulation(state: SimState, input: InputFrame): void {
 
   // 4. Restore deterministic PRNG from SimState
   const rng = SeededRng.fromState(state.rngState);
+  const physicsCombatHooks: PhysicsCombatHooks = {
+    damagePlayer: (st, dmg, cause, killerSprite, opts) =>
+      applyDamageToPlayer(st, dmg, cause, killerSprite, rng, opts),
+    damageEnemy: (st, enemy, dmg, knockX, knockY, opts) =>
+      applyDamageToEnemy(st, enemy, dmg, knockX, knockY, rng, opts),
+  };
 
   if (state.phase === 'playing') {
     // Check world [E] interactions (Broken Throne, Vault Pedestal, Golden Car, Ice Flower, IDPD Van)
@@ -388,17 +399,21 @@ export function stepSimulation(state: SimState, input: InputFrame): void {
       }
 
       // Core world physics: pickups magnetism, sliding corpses, bouncing casings, particles, portal vortex
-      stepPickups(state);
+      const killsBeforePickups = state.levelKills;
+      stepPickups(state, physicsCombatHooks);
+      if (state.levelKills > killsBeforePickups) {
+        processSpecialDeaths(state, rng);
+      }
       stepCorpses(state);
       stepCasings(state);
       stepParticles(state);
-      stepPortal(state);
+      stepPortal(state, physicsCombatHooks);
     }
   } else if (state.phase === 'portal_transition') {
     stepCorpses(state);
     stepCasings(state);
     stepParticles(state);
-    stepPortal(state);
+    stepPortal(state, physicsCombatHooks);
   }
 
   // Ensure any Portal-vacuumed (or otherwise accumulated) rads roll over into level-ups
@@ -406,15 +421,17 @@ export function stepSimulation(state: SimState, input: InputFrame): void {
   rolloverPlayerRads(state);
 
   // 5. Persist RNG state BEFORE checkPortalTrigger (which may invoke loadAreaIntoState!)
-  // Skip checkPortalTrigger while waiting for player to sit on 7-3 broken Throne, inside Y.V.'s Crib (`$$$`),
-  // inside HQ-3 Captain's Office (`hq-3`), or while dormant Vault Statues await awakening in `vault`!
+  // Skip normal kill-clear portal opening while waiting to sit on 7-3 broken Throne, inside Y.V.'s Crib (`$$$`),
+  // inside HQ-3 Captain's Office (`hq-3`), or while dormant Vault Statues await awakening in `vault`,
+  // while ALWAYS allowing an already-entered portal (`state.portal.entered`) to complete its warp!
   state.rngState = rng.getState();
   const awaitingThroneSit = getAreaRuntime(state).brokenThronePropId !== null;
   const skipNormalPortal =
-    awaitingThroneSit ||
-    state.areaCode === '$$$' ||
-    state.areaCode === 'hq-3' ||
-    (state.areaCode === 'vault' && state.props.some((p) => p.kind === 'vault_statue'));
+    !state.portal.entered &&
+    (awaitingThroneSit ||
+      state.areaCode === '$$$' ||
+      state.areaCode === 'hq-3' ||
+      (state.areaCode === 'vault' && state.props.some((p) => p.kind === 'vault_statue')));
   const portalOutcome = skipNormalPortal
     ? 'none'
     : checkPortalTrigger(state, rng, populateAreaEntities);

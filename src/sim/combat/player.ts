@@ -19,6 +19,7 @@ import {
   emitEvent,
   findNearestFloor,
   hasLineOfSight,
+  isWorldSolid,
   moveCircleWithSlide,
   type SolidBox,
 } from '@/sim/core';
@@ -773,6 +774,7 @@ function handleMutantActive(
           // Apply cooldown AFTER shield finishes (prevents infinite shield spam!)
           player.activeCooldown = 10;
           // Crystal Throne Butt: Teleport toward cursor (clamped to max 220px) with exit iframes!
+          // Never snaps backward to map spawn when aiming deep into solid rock.
           if (hasTB) {
             const ox = player.x;
             const oy = player.y;
@@ -780,14 +782,42 @@ function handleMutantActive(
             const tdy = input.aimWorldY - oy;
             const tDist = Math.hypot(tdx, tdy);
             const maxRange = 220;
+            const clampedDist = Math.min(tDist, maxRange);
             const targetX = tDist > maxRange ? ox + (tdx / tDist) * maxRange : input.aimWorldX;
             const targetY = tDist > maxRange ? oy + (tdy / tDist) * maxRange : input.aimWorldY;
-            const nearest = findNearestFloor(state.map, targetX, targetY, 8);
-            const safe = moveCircleWithSlide(state.map, nearest.x, nearest.y, 0, 0, player.radius);
-            player.x = safe.x;
-            player.y = safe.y;
-            player.prevX = safe.x;
-            player.prevY = safe.y;
+
+            let dest: { x: number; y: number } = { x: ox, y: oy };
+            if (!isWorldSolid(state.map, targetX, targetY)) {
+              dest = { x: targetX, y: targetY };
+            } else {
+              // Short 3-tile local snap lets players blink slightly past thin walls without ever falling back to map spawn
+              const near = findNearestFloor(state.map, targetX, targetY, 3);
+              const nearWithinLocal =
+                !isWorldSolid(state.map, near.x, near.y) &&
+                Math.hypot(near.x - targetX, near.y - targetY) <= 56;
+              if (nearWithinLocal) {
+                dest = near;
+              } else if (tDist > 1e-4 && clampedDist > 4) {
+                const nx = tdx / tDist;
+                const ny = tdy / tDist;
+                for (let d = clampedDist - 8; d >= 0; d -= 8) {
+                  const cx = ox + nx * d;
+                  const cy = oy + ny * d;
+                  if (!isWorldSolid(state.map, cx, cy)) {
+                    dest = { x: cx, y: cy };
+                    break;
+                  }
+                }
+              }
+            }
+
+            const safe = moveCircleWithSlide(state.map, dest.x, dest.y, 0, 0, player.radius);
+            const finalX = isWorldSolid(state.map, safe.x, safe.y) ? dest.x : safe.x;
+            const finalY = isWorldSolid(state.map, safe.x, safe.y) ? dest.y : safe.y;
+            player.x = finalX;
+            player.y = finalY;
+            player.prevX = finalX;
+            player.prevY = finalY;
             player.iframes = Math.max(player.iframes, 8);
             for (let k = 0; k < 6; k++) {
               const ang = (k / 6) * Math.PI * 2;
@@ -805,8 +835,8 @@ function handleMutantActive(
               emitEvent(state, {
                 type: 'particle',
                 kind: 'crystal',
-                x: safe.x,
-                y: safe.y,
+                x: finalX,
+                y: finalY,
                 vx: Math.cos(ang) * 2.5,
                 vy: Math.sin(ang) * 2.5,
                 color: '#e599ff',
@@ -814,7 +844,7 @@ function handleMutantActive(
                 life: 10,
               });
             }
-            emitEvent(state, { type: 'sfx', sound: 'sndCrystalTB', x: safe.x, y: safe.y });
+            emitEvent(state, { type: 'sfx', sound: 'sndCrystalTB', x: finalX, y: finalY });
           }
         }
       }
@@ -1198,12 +1228,16 @@ function handleMutantActive(
           }
           const levelScaledDmg = Math.max(20, 14 + player.level * 4 + wepDef.tier * 2);
 
+          const throwSpawnX = player.x + Math.cos(aimAngle) * 10;
+          const throwSpawnY = player.y + Math.sin(aimAngle) * 10;
+          const spawnInWall = isWorldSolid(state.map, throwSpawnX, throwSpawnY);
+
           state.projectiles.push({
             id: allocEntityId(state),
             kind: 'thrown_weapon',
             team: 'player',
-            x: player.x + Math.cos(aimAngle) * 10,
-            y: player.y + Math.sin(aimAngle) * 10,
+            x: spawnInWall ? player.x : throwSpawnX,
+            y: spawnInWall ? player.y : throwSpawnY,
             prevX: player.x,
             prevY: player.y,
             vx: Math.cos(aimAngle) * 16,
@@ -2036,6 +2070,9 @@ export function stepPlayerAndCombat(
     handleMutantActive(state, input, player.aimAngle, rng);
     stepPendingPortalStrikes(state, rng);
 
+    // Halt same-tick player actions (movement, weapon fire, Gamma Guts, chest/pickup collection)
+    // if the player died during their own active (Robot cursed eat, Skeleton Blood Gamble, Rogue Portal Strike)!
+    if (player.alive) {
     // Movement calculation with Vlambeer-snappy accel/friction & biome terrain traction (Extra Feet immunity!)
     let moveDx = 0;
     let moveDy = 0;
@@ -2207,7 +2244,7 @@ export function stepPlayerAndCombat(
 
     // Gamma Guts: per-enemy 4-tick cadence (never skipped due to bullet hurtFlashTicks!)
     // Snapshot enemies array because GammaBlast AOE kills can splice multiple enemies in one tick!
-    if (hasMutation(player, 'gamma_guts')) {
+    if (player.alive && hasMutation(player, 'gamma_guts')) {
       const gammaSnap = [...state.enemies];
       for (let i = 0; i < gammaSnap.length; i++) {
         const e = gammaSnap[i]!;
@@ -2247,6 +2284,7 @@ export function stepPlayerAndCombat(
 
     // Collect pickups & open chests
     collectPickupsAndChests(state, input, rng);
+    }
   } else {
     // Still resolve in-flight Rogue Portal Strikes even if Rogue died mid-call
     stepPendingPortalStrikes(state, rng);

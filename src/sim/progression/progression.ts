@@ -1272,10 +1272,25 @@ export function grantMutationById(
         if (!e.friendly && e.hp > 1) {
           e.maxHp = Math.max(1, Math.round(e.maxHp * 0.8));
           e.hp = Math.min(e.hp, e.maxHp);
-          if (state.boss && state.boss.entityId === e.id) {
+          if (state.boss && state.boss.entityId === e.id && state.boss.bossId !== 'technomancer') {
             state.boss.maxHp = e.maxHp;
             state.boss.hp = Math.min(state.boss.hp, e.hp);
           }
+        }
+      }
+      if (state.boss && state.boss.bossId === 'technomancer') {
+        let sumHp = 0;
+        let sumMax = 0;
+        for (let i = 0; i < state.enemies.length; i++) {
+          const e = state.enemies[i]!;
+          if (e.bossId === 'technomancer' && e.hp > 0) {
+            sumHp += e.hp;
+            sumMax += e.maxHp;
+          }
+        }
+        if (sumMax > 0) {
+          state.boss.maxHp = sumMax;
+          state.boss.hp = sumHp;
         }
       }
       break;
@@ -1412,7 +1427,13 @@ export function applyMutationSelection(
       return true;
     }
     if (state.portal.entered) {
-      state.stats.areasCleared += 1;
+      const exitingCrib = state.areaCode === '$$$';
+      if (!exitingCrib) {
+        state.stats.areasCleared += 1;
+      } else {
+        state.cribReturnArea = null;
+        cribReturnLoopMap.delete(state);
+      }
       loadAreaIntoState(state, state.portal.targetArea, state.portal.nextLoop, populateFn);
     } else {
       state.phase = 'playing';
@@ -1431,7 +1452,13 @@ export function applyMutationSelection(
       return true;
     }
     if (state.portal.entered) {
-      state.stats.areasCleared += 1;
+      const exitingCrib = state.areaCode === '$$$';
+      if (!exitingCrib) {
+        state.stats.areasCleared += 1;
+      } else {
+        state.cribReturnArea = null;
+        cribReturnLoopMap.delete(state);
+      }
       loadAreaIntoState(state, state.portal.targetArea, state.portal.nextLoop, populateFn);
     } else {
       state.phase = 'playing';
@@ -1695,13 +1722,28 @@ export function loadAreaIntoState(
       if (scarier) {
         e.maxHp = Math.max(1, Math.round(e.maxHp * 0.8));
         e.hp = Math.min(e.hp, e.maxHp);
-        if (activeBoss && activeBoss.entityId === e.id) {
+        if (activeBoss && activeBoss.entityId === e.id && activeBoss.bossId !== 'technomancer') {
           activeBoss.maxHp = e.maxHp;
           activeBoss.hp = e.hp;
         }
       }
       if (luck && !e.isBoss && rng.chance(0.1)) {
         e.hp = 1;
+      }
+    }
+    if (scarier && activeBoss && activeBoss.bossId === 'technomancer') {
+      let sumHp = 0;
+      let sumMax = 0;
+      for (let i = 0; i < state.enemies.length; i++) {
+        const e = state.enemies[i]!;
+        if (e.bossId === 'technomancer' && e.hp > 0) {
+          sumHp += e.hp;
+          sumMax += e.maxHp;
+        }
+      }
+      if (sumMax > 0) {
+        activeBoss.maxHp = sumMax;
+        activeBoss.hp = sumHp;
       }
     }
   }

@@ -1,5 +1,7 @@
 import {
+  DEFAULT_AMBIENCE_VOLUME,
   DEFAULT_MUSIC_VOLUME,
+  DEFAULT_SFX_VOLUME,
   type AreaCode,
   type AudioSettings,
   type ControlSettings,
@@ -24,7 +26,7 @@ import { ALL_AREA_CODES, ALL_CROWN_IDS, ALL_MUTANT_IDS } from './data-provider';
 export const SAVE_STORAGE_KEY = 'krunked_throne_save_v1';
 export const LEGACY_SAVE_STORAGE_KEY = 'nt_cleanroom_save_v1';
 export const SAVE_SCHEMA_VERSION = 1;
-export { DEFAULT_MUSIC_VOLUME };
+export { DEFAULT_AMBIENCE_VOLUME, DEFAULT_MUSIC_VOLUME, DEFAULT_SFX_VOLUME };
 export const LEGACY_DEFAULT_MUSIC_VOLUME = 0.65;
 
 export interface StorageLike {
@@ -246,9 +248,9 @@ export function createDefaultSaveData(): SaveData {
     skeletonUnlocked: false,
     audio: {
       masterVolume: 0.8,
-      sfxVolume: 0.9,
+      sfxVolume: DEFAULT_SFX_VOLUME,
       musicVolume: DEFAULT_MUSIC_VOLUME,
-      ambienceVolume: 0.5,
+      ambienceVolume: DEFAULT_AMBIENCE_VOLUME,
       muted: false,
       musicMode: 'full',
     },

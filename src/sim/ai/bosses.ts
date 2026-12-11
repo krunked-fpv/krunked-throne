@@ -1773,11 +1773,18 @@ function stepHyperCrystal(state: SimState, boss: EnemyEntity, rng: SeededRng): v
     const stepX = (goalX - orb.x) * 0.25;
     const stepY = (goalY - orb.y) * 0.25;
     if (expanding) {
-      carveCircle(state.map, orb.x + stepX, orb.y + stepY, orb.radius + 4, true);
+      const clamped = clampInsideBorder(state, orb.x + stepX, orb.y + stepY, 2.5);
+      carveCircle(state.map, clamped.x, clamped.y, orb.radius + 4, true);
+      orb.x = clamped.x;
+      orb.y = clamped.y;
+    } else {
+      if (isWorldSolid(state.map, orb.x, orb.y)) {
+        carveCircle(state.map, orb.x, orb.y, orb.radius + 4, true);
+      }
+      const mv = moveCircleWithSlide(state.map, orb.x, orb.y, stepX, stepY, orb.radius);
+      orb.x = mv.x;
+      orb.y = mv.y;
     }
-    const clamped = clampInsideBorder(state, orb.x + stepX, orb.y + stepY, 2.5);
-    orb.x = clamped.x;
-    orb.y = clamped.y;
     orb.aimAngle = Math.atan2(player.y - orb.y, player.x - orb.x);
 
     // Expanded crystals fire 7-way laser rings to flush player out of cover!
@@ -2694,6 +2701,19 @@ export function handleBossDeath(
 
     case 'hyper_crystal': {
       clearBossSummonsAndEnemyBullets(state, false);
+      // Ensure any surviving absorbed map Laser Crystals are never stranded inside solid walls after Hyper Crystal dies
+      for (let i = 0; i < ext.hyperCrystalOrbIds.length; i++) {
+        const orbId = ext.hyperCrystalOrbIds[i]!;
+        const orb = state.enemies.find((e) => e.id === orbId && e.hp > 0);
+        if (orb && isWorldSolid(state.map, orb.x, orb.y)) {
+          const safe = findNearestFloor(state.map, orb.x, orb.y, 12);
+          orb.x = safe.x;
+          orb.y = safe.y;
+          orb.prevX = safe.x;
+          orb.prevY = safe.y;
+        }
+      }
+      ext.hyperCrystalOrbIds = [];
       const isCursed = state.areaCode === '4-?';
       for (let s = 0; s < 16; s++) {
         const ang = (s / 16) * Math.PI * 2 + rng.range(-0.15, 0.15);

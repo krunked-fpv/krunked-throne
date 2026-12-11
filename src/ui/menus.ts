@@ -1602,6 +1602,9 @@ export interface HitRegion {
   y: number;
   w: number;
   h: number;
+  /** Optional visual track bounds for slider normalization while preserving generous outer grab padding. */
+  trackX?: number;
+  trackW?: number;
   onActivate: () => MenuAction | null;
   onDrag?: (normX: number) => MenuAction | null;
 }
@@ -2422,12 +2425,17 @@ export class MenuSystem {
     if (input.pointer.clicked && hoveredRegion?.onDrag) {
       this.activeDragRegionId = hoveredRegion.id;
     }
-    if (input.pointer.down && this.activeDragRegionId) {
+    if ((input.pointer.down || input.pointer.clicked) && this.activeDragRegionId) {
       const dragReg = this.regions.find((r) => r.id === this.activeDragRegionId);
       if (dragReg && dragReg.onDrag && dragReg.w > 0) {
-        const norm = Math.max(0, Math.min(1, (px - dragReg.x) / dragReg.w));
+        const trackX = dragReg.trackX ?? dragReg.x;
+        const trackW = dragReg.trackW ?? dragReg.w;
+        const norm = trackW > 0 ? Math.max(0, Math.min(1, (px - trackX) / trackW)) : 0;
         const act = dragReg.onDrag(norm);
         if (act) actions.push(act);
+      }
+      if (!input.pointer.down) {
+        this.activeDragRegionId = null;
       }
     } else if (input.pointer.clicked && hoveredRegion) {
       const act = hoveredRegion.onActivate();
@@ -3221,6 +3229,8 @@ export class MenuSystem {
       y: y - 2,
       w: barW + 8,
       h: 14,
+      trackX: barX,
+      trackW: barW,
       onActivate: () => onChange(clamped),
       onDrag: (normX: number) => onChange(Math.round(normX * 20) / 20),
     });

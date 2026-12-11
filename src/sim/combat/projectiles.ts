@@ -7,6 +7,7 @@ import {
   emitEvent,
   findNearestFloor,
   hasLineOfSight,
+  isWorldSolid,
   moveCircleWithSlide,
   segmentCircleHit,
   sweptRayTile,
@@ -185,6 +186,12 @@ function resolveMeleeSlash(
       const other = state.projectiles[i]!;
       if (other.id === proj.id) continue;
       if (other.kind === 'melee_slash' || other.kind === 'laser' || other.kind === 'enemy_laser') {
+        continue;
+      }
+      if (
+        proj.team === 'enemy' &&
+        (other.kind === 'thrown_weapon' || other.kind === 'snare' || other.kind === 'rad_beam')
+      ) {
         continue;
       }
 
@@ -819,8 +826,14 @@ function finishThrownWeapon(state: SimState, proj: ProjectileEntity, rng: Seeded
   // Never duplicate chicken_sword on the floor if Chicken already holds one
   if (alreadyHoldingSword) return;
 
-  // Drop thrown weapon on floor cleansed (cursed: false) with value: 0 (no pickup ammo/HP exploit!)
-  spawnPickup(state, 'weapon', proj.x, proj.y, { weaponId: proj.weaponId, cursed: false, value: 0 }, rng);
+  // Drop thrown weapon on guaranteed walkable floor, cleansed (cursed: false) with value: 0 (no pickup ammo/HP exploit!)
+  const floorPos = isWorldSolid(state.map, proj.x, proj.y)
+    ? findNearestFloor(state.map, proj.x, proj.y, 8)
+    : { x: proj.x, y: proj.y };
+  const safeDrop = moveCircleWithSlide(state.map, floorPos.x, floorPos.y, 0, 0, 4);
+  const dropX = isWorldSolid(state.map, safeDrop.x, safeDrop.y) ? player.x : safeDrop.x;
+  const dropY = isWorldSolid(state.map, safeDrop.x, safeDrop.y) ? player.y : safeDrop.y;
+  spawnPickup(state, 'weapon', dropX, dropY, { weaponId: proj.weaponId, cursed: false, value: 0 }, rng);
 }
 
 function bloomPlantSnare(state: SimState, x: number, y: number): void {

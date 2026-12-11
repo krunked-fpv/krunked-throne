@@ -1003,7 +1003,7 @@ function triggerSpecialDeathEffect(
   }
 }
 
-function processSpecialDeaths(state: SimState, rng: SeededRng): void {
+export function processSpecialDeaths(state: SimState, rng: SeededRng): void {
   const rt = getAreaRuntime(state);
   const feignSet = getAssassinFeigningSet(state);
   const aliveIds = new Set<number>();
@@ -1136,7 +1136,17 @@ function reflectShielderProjectiles(state: SimState, shielder: EnemyEntity): voi
   for (let i = state.projectiles.length - 1; i >= 0; i--) {
     const pr = state.projectiles[i]!;
     if (pr.team !== 'player') continue;
-    if (pr.kind === 'melee_slash' || pr.kind === 'snare' || pr.kind === 'rad_beam') continue;
+    if (
+      pr.damage <= 0 ||
+      pr.kind === 'melee_slash' ||
+      pr.kind === 'snare' ||
+      pr.kind === 'rad_beam' ||
+      pr.kind === 'laser' ||
+      pr.kind === 'lightning' ||
+      pr.kind === 'thrown_weapon'
+    ) {
+      continue;
+    }
 
     const hit = segmentCircleHit(
       pr.prevX,
@@ -4326,12 +4336,12 @@ function stepProps(state: SimState, rng: SeededRng, startEventIdx: number): void
         cause: 'WATER MINE',
         killerSprite: 'sprWaterMine',
       });
-    } else if (meta.kind === 'gold_barrel' || meta.kind === 'small_generator') {
+    } else if (meta.kind === 'small_generator') {
       spawnExplosion(state, meta.x, meta.y, 34, 16, 'neutral', rng, {
         carveWalls: true,
         selfDamage: true,
         sound: 'sndExplosion',
-        cause: meta.kind === 'gold_barrel' ? 'GOLD BARREL' : 'GENERATOR',
+        cause: 'GENERATOR',
         killerSprite: meta.sprite,
       });
     } else if (meta.kind === 'cocoon') {
@@ -4350,24 +4360,6 @@ function stepProps(state: SimState, rng: SeededRng, startEventIdx: number): void
       fm.aggroTicks = 180;
       fm.lastSeenX = player.x;
       fm.lastSeenY = player.y;
-    } else if (meta.kind === 'rad_maggot_canister') {
-      const radTotal = Math.max(12, meta.radsStored ?? 18);
-      spawnPickup(state, 'big_rad', meta.x, meta.y, { value: radTotal }, rng);
-      for (let m = 0; m < 3; m++) {
-        const ang = (m / 3) * Math.PI * 2;
-        const rm = createEnemyEntity(
-          state,
-          'rad_maggot',
-          meta.x + Math.cos(ang) * 10,
-          meta.y + Math.sin(ang) * 10,
-          rng,
-        );
-        const rmm = getEnemyMemory(state, rm);
-        rmm.alerted = true;
-        rmm.aggroTicks = 180;
-        rmm.lastSeenX = player.x;
-        rmm.lastSeenY = player.y;
-      }
     } else if (meta.kind === 'throne_statue') {
       const g = createEnemyEntity(state, 'guardian', meta.x, meta.y, rng, { isBossSummon: true });
       const gm = getEnemyMemory(state, g);

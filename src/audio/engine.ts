@@ -11,7 +11,9 @@
  */
 
 import {
+  DEFAULT_AMBIENCE_VOLUME,
   DEFAULT_MUSIC_VOLUME,
+  DEFAULT_SFX_VOLUME,
   type AmmoType,
   type AssetManifest,
   type AudioSettings,
@@ -37,9 +39,9 @@ type ExtendedAudioSimEvent =
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   masterVolume: 0.8,
-  sfxVolume: 0.8,
+  sfxVolume: DEFAULT_SFX_VOLUME,
   musicVolume: DEFAULT_MUSIC_VOLUME,
-  ambienceVolume: 0.6,
+  ambienceVolume: DEFAULT_AMBIENCE_VOLUME,
   muted: false,
   musicMode: 'full',
 };

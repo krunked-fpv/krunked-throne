@@ -1015,7 +1015,9 @@ export interface SimState {
 // 4. AUDIO, RENDER, UI, SAVE & PLAYTEST BRIDGE CONTRACTS
 // ============================================================================
 
+export const DEFAULT_SFX_VOLUME = 0.9;
 export const DEFAULT_MUSIC_VOLUME = 0.1;
+export const DEFAULT_AMBIENCE_VOLUME = 0.5;
 
 /** FULL OST = music + ambience, AMBIENCE = wind/fire/drips only, OFF = neither. SFX are unaffected. */
 export type MusicMode = 'full' | 'ambience' | 'off';

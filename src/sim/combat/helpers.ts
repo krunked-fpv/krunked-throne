@@ -32,7 +32,10 @@ import {
   carveCircle,
   emitEvent,
   findNearestFloor,
+  isWorldSolid,
+  registerDefaultPhysicsCombatHooks,
 } from '@/sim/core';
+import { getAreaRuntime } from '@/sim/entities/runtime';
 
 export const NON_MELEE_AMMO_TYPES: readonly Exclude<AmmoType, 'melee'>[] = [
   'bullet',
@@ -761,7 +764,19 @@ export function damageProp(
   damage: number,
   rng: SeededRng,
 ): void {
-  if (prop.hp <= 0 || prop.sprite === 'sprVenusCarFixed' || isIndestructiblePropKind(prop.kind)) return;
+  const rt = getAreaRuntime(state);
+  if (
+    prop.hp <= 0 ||
+    prop.sprite === 'sprVenusCarFixed' ||
+    prop.sprite === 'sprThroneCorpseIdle' ||
+    isIndestructiblePropKind(prop.kind) ||
+    (state.areaCode === 'vault' && prop.kind === 'proto_statue') ||
+    prop.id === rt.pizzaManholePropId ||
+    prop.id === rt.jungleFlowerPropId ||
+    prop.id === rt.brokenThronePropId
+  ) {
+    return;
+  }
   prop.hp -= damage;
   prop.hurtFlashTicks = 3;
 
@@ -1035,8 +1050,19 @@ export function applyDamageToEnemy(
     });
   }
 
-  if (state.boss && state.boss.entityId === enemy.id) {
-    state.boss.hp = Math.max(0, enemy.hp);
+  if (state.boss) {
+    if (enemy.bossId === 'technomancer' && state.boss.bossId === 'technomancer') {
+      let sumHp = 0;
+      for (let i = 0; i < state.enemies.length; i++) {
+        const st = state.enemies[i]!;
+        if (st.bossId === 'technomancer' && st.hp > 0) {
+          sumHp += st.hp;
+        }
+      }
+      state.boss.hp = sumHp;
+    } else if (state.boss.entityId === enemy.id) {
+      state.boss.hp = Math.max(0, enemy.hp);
+    }
   }
 
   // Recycle Gland on player bullet hits (60% chance refund 1 bullet, or 2 for heavy bullets!)
@@ -1104,13 +1130,17 @@ export function applyDamageToEnemy(
     pitchJitter: 0.1,
   });
 
+  const dropPos = isWorldSolid(state.map, enemy.x, enemy.y)
+    ? findNearestFloor(state.map, enemy.x, enemy.y, 12)
+    : { x: enemy.x, y: enemy.y };
+
   // Blood decal
   emitEvent(state, {
     type: 'decal',
     decal: {
       kind: 'blood',
-      x: enemy.x,
-      y: enemy.y,
+      x: dropPos.x,
+      y: dropPos.y,
       angle: rng.range(0, Math.PI * 2),
       scale: enemy.isBoss ? 2.2 : 1.0,
       color: '#8c1414',
@@ -1128,8 +1158,8 @@ export function applyDamageToEnemy(
     const scale = rawSpd > maxCorpseSpd && rawSpd > 1e-4 ? maxCorpseSpd / rawSpd : 1;
     spawnCorpse(
       state,
-      enemy.x,
-      enemy.y,
+      dropPos.x,
+      dropPos.y,
       rawVx * scale,
       rawVy * scale,
       enemy.facing,
@@ -1139,23 +1169,40 @@ export function applyDamageToEnemy(
     );
   }
 
-  // Boss defeat & unlock handling
+  // Boss defeat & unlock handling (Technomancer only finishes when ALL Battle Stations fall!)
   if (enemy.isBoss && enemy.bossId) {
-    if (state.boss && state.boss.entityId === enemy.id) {
-      state.boss.hp = 0;
-      state.boss.defeated = true;
-    }
-    if (!state.stats.bossesDefeated.includes(enemy.bossId)) {
-      state.stats.bossesDefeated.push(enemy.bossId);
-    }
-    if (enemy.bossId === 'mom' && player.mutant === 'rebel') {
-      recordUnlock(state, 'bskin_rebel');
-    } else if (enemy.bossId === 'hyper_crystal' && player.mutant === 'horror') {
-      recordUnlock(state, 'bskin_horror');
-    } else if (enemy.bossId === 'technomancer' && player.mutant === 'steroids') {
-      recordUnlock(state, 'bskin_steroids');
-    } else if (enemy.bossId === 'captain' && player.mutant === 'rogue') {
-      recordUnlock(state, 'bskin_rogue');
+    const remainingTechnoStations =
+      enemy.bossId === 'technomancer'
+        ? state.enemies.filter((e) => e.bossId === 'technomancer' && e.hp > 0)
+        : [];
+    if (remainingTechnoStations.length > 0) {
+      if (state.boss && state.boss.bossId === 'technomancer') {
+        if (state.boss.entityId === enemy.id) {
+          state.boss.entityId = remainingTechnoStations[0]!.id;
+        }
+        state.boss.hp = remainingTechnoStations.reduce((acc, s) => acc + Math.max(0, s.hp), 0);
+        state.boss.defeated = false;
+      }
+    } else {
+      if (
+        state.boss &&
+        (state.boss.entityId === enemy.id || state.boss.bossId === enemy.bossId)
+      ) {
+        state.boss.hp = 0;
+        state.boss.defeated = true;
+      }
+      if (!state.stats.bossesDefeated.includes(enemy.bossId)) {
+        state.stats.bossesDefeated.push(enemy.bossId);
+      }
+      if (enemy.bossId === 'mom' && player.mutant === 'rebel') {
+        recordUnlock(state, 'bskin_rebel');
+      } else if (enemy.bossId === 'hyper_crystal' && player.mutant === 'horror') {
+        recordUnlock(state, 'bskin_horror');
+      } else if (enemy.bossId === 'technomancer' && player.mutant === 'steroids') {
+        recordUnlock(state, 'bskin_steroids');
+      } else if (enemy.bossId === 'captain' && player.mutant === 'rogue') {
+        recordUnlock(state, 'bskin_rogue');
+      }
     }
   }
   if (enemy.defId === 'enemy_horror') {
@@ -1301,10 +1348,10 @@ export function applyDamageToEnemy(
   const bigRads = Math.floor(totalRads / 10);
   const smallRads = totalRads % 10;
   for (let i = 0; i < bigRads; i++) {
-    spawnPickup(state, 'big_rad', enemy.x, enemy.y, { value: 10 }, rng);
+    spawnPickup(state, 'big_rad', dropPos.x, dropPos.y, { value: 10 }, rng);
   }
   for (let i = 0; i < smallRads; i++) {
-    spawnPickup(state, 'rad', enemy.x, enemy.y, { value: 1 }, rng);
+    spawnPickup(state, 'rad', dropPos.x, dropPos.y, { value: 1 }, rng);
   }
 
   // Drop rates modified by Rabbit Paw (+40%), Crown of Risk, Crown of Life, Crown of Guns, Heavy Heart
@@ -1321,7 +1368,7 @@ export function applyDamageToEnemy(
   const missingHpRatio = Math.max(0, 1 - hpRatio);
   const criticalHpPity = hpRatio < 0.25 || player.headlessTicks > 0 ? 0.1 : 0;
   if (needsHp && state.crown !== 'life' && rng.chance((0.06 + missingHpRatio * 0.16 + criticalHpPity) * dropMult)) {
-    spawnPickup(state, 'hp', enemy.x, enemy.y, { value: 2 }, rng);
+    spawnPickup(state, 'hp', dropPos.x, dropPos.y, { value: 2 }, rng);
   }
 
   // Ammo drop (scales inversely with active weapon fullness + mild critical pity below 20% active ammo;
@@ -1353,8 +1400,8 @@ export function applyDamageToEnemy(
         spawnPickup(
           state,
           'cursed_ammo',
-          enemy.x,
-          enemy.y,
+          dropPos.x,
+          dropPos.y,
           {
             ammoType: chosenAmmo,
             value: Math.round(AMMO_PICKUP_AMOUNT[chosenAmmo] * 1.5),
@@ -1366,8 +1413,8 @@ export function applyDamageToEnemy(
         spawnPickup(
           state,
           'ammo',
-          enemy.x,
-          enemy.y,
+          dropPos.x,
+          dropPos.y,
           { ammoType: chosenAmmo, value: AMMO_PICKUP_AMOUNT[chosenAmmo] },
           rng,
         );
@@ -1396,8 +1443,8 @@ export function applyDamageToEnemy(
     spawnPickup(
       state,
       'weapon',
-      enemy.x,
-      enemy.y,
+      dropPos.x,
+      dropPos.y,
       { weaponId: chosen.id, cursed: dropCursed, value: 1 },
       rng,
     );
@@ -1692,3 +1739,18 @@ export function applyDamageToPlayer(
 
   return true;
 }
+
+registerDefaultPhysicsCombatHooks({
+  damagePlayer: (state, damage, cause, killerSprite, opts) => {
+    const rng = SeededRng.fromState(state.rngState);
+    const result = applyDamageToPlayer(state, damage, cause, killerSprite, rng, opts);
+    state.rngState = rng.getState();
+    return result;
+  },
+  damageEnemy: (state, enemy, damage, knockX, knockY, opts) => {
+    const rng = SeededRng.fromState(state.rngState);
+    const result = applyDamageToEnemy(state, enemy, damage, knockX, knockY, rng, opts);
+    state.rngState = rng.getState();
+    return result;
+  },
+});

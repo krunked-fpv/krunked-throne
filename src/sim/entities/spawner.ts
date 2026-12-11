@@ -2577,8 +2577,18 @@ export function populateAreaEntities(state: SimState, rng: SeededRng): void {
     if (state.areaCode === '$$$' || state.areaCode === 'hq-3' || state.areaCode === 'vault') {
       // Y.V.'s Crib has zero enemies; HQ-3 has only Captain; Vault starts with dormant vault_statue props!
     } else if (state.areaCode === '2-?') {
-      // Pizza Sewers (2-?): EXACTLY 4 Turtles + 1 Rat King (big_rat)!
-      const pizzaAnchor = findSafeFloorSpot(state, rng, 112, 12, 24, false);
+      // Pizza Sewers (2-?): EXACTLY 4 Turtles + 1 Rat King (big_rat), tucked behind a corner with spawn-pocket safety!
+      const pizzaAnchor = findSafeFloorSpot(
+        state,
+        rng,
+        Math.max(minNoLos, 176),
+        12,
+        24,
+        true,
+        Math.max(minWithLos, 320),
+        spawnBfs,
+        Math.max(minBfs, 12),
+      );
       createEnemyEntity(state, 'big_rat', pizzaAnchor.x, pizzaAnchor.y, rng);
       for (let t = 0; t < 4; t++) {
         const spot = findSquadMemberSpot(state, pizzaAnchor.x, pizzaAnchor.y, 9, rng, spawnBfs);

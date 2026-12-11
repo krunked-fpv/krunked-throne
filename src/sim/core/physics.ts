@@ -1,11 +1,48 @@
 import type {
   CasingEntity,
+  EnemyEntity,
   FloorDecal,
   PropKind,
   SimEvent,
   SimState,
 } from '@/contracts';
 import { carveCircle, moveCircleWithSlide } from '@/sim/collision/grid';
+
+export interface PhysicsCombatHooks {
+  damagePlayer?: (
+    state: SimState,
+    damage: number,
+    cause: string,
+    killerSprite: string,
+    opts?: {
+      isExplosion?: boolean;
+      isFire?: boolean;
+      isToxic?: boolean;
+      isProjectile?: boolean;
+    },
+  ) => boolean;
+  damageEnemy?: (
+    state: SimState,
+    enemy: EnemyEntity,
+    damage: number,
+    knockX: number,
+    knockY: number,
+    opts?: {
+      isExplosion?: boolean;
+      isHeavy?: boolean;
+    },
+  ) => boolean;
+}
+
+let defaultPhysicsCombatHooks: PhysicsCombatHooks | null = null;
+
+/**
+ * Registers the combat-layer damage pipeline for direct `stepPickups` / `stepPortal` callers
+ * while preserving the acyclic `core -> combat` module boundary.
+ */
+export function registerDefaultPhysicsCombatHooks(hooks: PhysicsCombatHooks | null): void {
+  defaultPhysicsCombatHooks = hooks;
+}
 
 const MAX_DECALS = 512;
 const MAX_BAKED_CORPSES = 120;
@@ -16,6 +53,23 @@ const PORTAL_EXPLOSIVE_PROP_KINDS: ReadonlySet<PropKind> = new Set<PropKind>([
   'barrel',
   'toxic_barrel',
   'gold_barrel',
+]);
+
+const PORTAL_CLEARABLE_SOLID_PROP_KINDS: ReadonlySet<PropKind> = new Set<PropKind>([
+  'pillar',
+  'office_table',
+  'server',
+  'terminal',
+  'tires',
+  'cactus',
+  'bone_pile',
+  'jungle_bush',
+  'sewer_pipe',
+  'torch',
+  'big_tv',
+  'chandelier',
+  'water_plant',
+  'fire_trap',
 ]);
 
 export const ULTRA_RAD_CAP = 600;
@@ -322,7 +376,8 @@ export function stepParticles(state: SimState): void {
  * - Magnetic attraction from close proximity, Plutonium Hunger, and Eyes Telekinesis
  * - Lifetime countdown (non-weapon pickups expire at 0)
  */
-export function stepPickups(state: SimState): void {
+export function stepPickups(state: SimState, hooks?: PhysicsCombatHooks): void {
+  const combatHooks = hooks ?? defaultPhysicsCombatHooks;
   const player = state.player;
   const hasPlutoniumHunger = player.mutations.includes('plutonium_hunger');
   const hasThroneButt = player.mutations.includes('throne_butt');
@@ -367,64 +422,84 @@ export function stepPickups(state: SimState): void {
           emitEvent(state, { type: 'sfx', sound: 'sndExplosion', x: pk.x, y: pk.y, pitchJitter: 0.1 });
           emitEvent(state, { type: 'shake', trauma: 0.3 });
 
-          for (let eIdx = state.enemies.length - 1; eIdx >= 0; eIdx--) {
-            const e = state.enemies[eIdx]!;
-            if (e.hp <= 0 || e.invulnerable) continue;
+          const enemiesSnap = [...state.enemies];
+          for (let eIdx = 0; eIdx < enemiesSnap.length; eIdx++) {
+            const e = enemiesSnap[eIdx]!;
+            if (e.hp <= 0 || e.invulnerable || !state.enemies.includes(e)) continue;
             const r = blastRad + e.radius;
             const edx = e.x - pk.x;
             const edy = e.y - pk.y;
             if (edx * edx + edy * edy <= r * r) {
-              e.hp -= blastDmg;
-              e.hurtFlashTicks = 4;
-              if (e.hp <= 0) {
-                state.enemies.splice(eIdx, 1);
-                if (!e.friendly) {
-                  state.stats.kills += 1;
-                  state.levelKills += 1;
+              if (combatHooks?.damageEnemy) {
+                const dist = Math.hypot(edx, edy) || 1;
+                combatHooks.damageEnemy(state, e, blastDmg, (edx / dist) * 4, (edy / dist) * 4, {
+                  isExplosion: true,
+                });
+              } else {
+                e.hp -= blastDmg;
+                e.hurtFlashTicks = 4;
+                if (e.hp <= 0) {
+                  const curIdx = state.enemies.indexOf(e);
+                  if (curIdx !== -1) state.enemies.splice(curIdx, 1);
+                  if (!e.friendly) {
+                    state.stats.kills += 1;
+                    state.levelKills += 1;
+                  }
                 }
               }
             }
           }
 
-          if (player.alive && !player.godMode && !player.shielding && player.iframes <= 0) {
+          if (player.alive) {
             const pr = blastRad + player.radius;
             const pdx = player.x - pk.x;
             const pdy = player.y - pk.y;
             if (pdx * pdx + pdy * pdy <= pr * pr) {
-              let dmg = blastDmg;
-              const hasBV = player.mutations.includes('boiling_veins');
-              if (hasBV) {
-                if (player.hp <= 4) {
-                  dmg = 0;
-                } else if (player.hp - dmg < 4) {
-                  dmg = player.hp - 4;
+              if (combatHooks?.damagePlayer) {
+                combatHooks.damagePlayer(state, blastDmg, 'CURSED AMMO', 'sprCursedAmmo', {
+                  isExplosion: true,
+                  isProjectile: true,
+                });
+              } else if (!player.godMode && !player.shielding && player.iframes <= 0) {
+                let dmg = blastDmg;
+                const hasBV = player.mutations.includes('boiling_veins');
+                if (hasBV) {
+                  if (player.hp <= 4) {
+                    dmg = 0;
+                  } else if (player.hp - dmg < 4) {
+                    dmg = player.hp - 4;
+                  }
                 }
-              }
-              if (dmg > 0) {
-                player.hp -= dmg;
-                player.iframes = 5;
-                player.hurtFlashTicks = 6;
-                player.lastDamageCause = 'CURSED AMMO';
-                player.lastKillerSprite = 'sprCursedAmmo';
-                state.stats.damageTaken += dmg;
-                if (player.hp <= 0) {
-                  if (player.strongSpiritReady) {
-                    player.hp = 1;
-                    player.strongSpiritReady = false;
-                    player.strongSpiritRecharging = false;
-                    player.iframes = 24;
-                  } else {
-                    player.hp = 0;
-                    player.alive = false;
-                    state.phase = 'game_over';
-                    emitEvent(state, {
-                      type: 'player_died',
-                      cause: 'CURSED AMMO',
-                      killerSprite: 'sprCursedAmmo',
-                      areaCode: state.areaCode,
-                      loop: state.loop,
-                      kills: state.stats.kills,
-                    });
+                if (dmg > 0) {
+                  player.hp -= dmg;
+                  player.iframes = 5;
+                  player.hurtFlashTicks = 6;
+                  player.lastDamageCause = 'CURSED AMMO';
+                  player.lastKillerSprite = 'sprCursedAmmo';
+                  state.stats.damageTaken += dmg;
+                  if (player.hp <= 0) {
+                    if (player.strongSpiritReady) {
+                      player.hp = 1;
+                      player.strongSpiritReady = false;
+                      player.strongSpiritRecharging = false;
+                      player.iframes = 24;
+                    } else if (player.mutant === 'chicken' && player.headlessTicks === 0 && player.maxHp > 2) {
+                      player.hp = 0;
+                      player.headlessTicks = 150;
+                      player.iframes = 18;
+                    } else {
+                      player.hp = 0;
+                      player.alive = false;
+                      state.phase = 'game_over';
+                      emitEvent(state, {
+                        type: 'player_died',
+                        cause: 'CURSED AMMO',
+                        killerSprite: 'sprCursedAmmo',
+                        areaCode: state.areaCode,
+                        loop: state.loop,
+                        kills: state.stats.kills,
+                      });
+                    }
                   }
                 }
               }
@@ -513,7 +588,8 @@ export function stepPickups(state: SimState): void {
  * 3. Pulls the player in and captures them on contact, transitioning
  *    `state.phase -> 'portal_transition'`.
  */
-export function stepPortal(state: SimState): void {
+export function stepPortal(state: SimState, hooks?: PhysicsCombatHooks): void {
+  const combatHooks = hooks ?? defaultPhysicsCombatHooks;
   const portal = state.portal;
   if (!portal.active) return;
 
@@ -602,19 +678,28 @@ export function stepPortal(state: SimState): void {
       emitEvent(state, { type: 'shake', trauma: 0.48 });
 
       // Damage player if caught in portal-detonated car/barrel blast outside portal warp capture
-      // (respecting Boiling Veins, Frog toxic immunity, and portal-warp invulnerability!)
+      // (routed through canonical damage pipeline to honor Chicken Headless, Boiling Veins, Frog immunity, Strong Spirit, etc.!)
       const pl = state.player;
       const portalCaptureDist = Math.max(8, portal.radius * 0.65 + pl.radius * 0.5);
       const alreadyInPortalCore =
         portal.entered ||
         Math.hypot(portal.x - pl.x, portal.y - pl.y) <= portalCaptureDist;
-      if (pl.alive && !alreadyInPortalCore && !pl.godMode && !pl.shielding && pl.iframes <= 0) {
-        if (!(isToxic && pl.mutant === 'frog')) {
-          const pdx = pl.x - prop.x;
-          const pdy = pl.y - prop.y;
-          const pr = blastRad + pl.radius;
-          if (pdx * pdx + pdy * pdy <= pr * pr) {
-            let dmg = Math.min(6, Math.max(2, Math.round(blastDmg * 0.25)));
+      if (pl.alive && !alreadyInPortalCore) {
+        const pdx = pl.x - prop.x;
+        const pdy = pl.y - prop.y;
+        const pr = blastRad + pl.radius;
+        if (pdx * pdx + pdy * pdy <= pr * pr) {
+          const baseDmg = Math.min(6, Math.max(2, Math.round(blastDmg * 0.25)));
+          const cause = isCar ? 'CAR EXPLOSION' : isToxic ? 'TOXIC BARREL' : 'BARREL EXPLOSION';
+          const killerSprite = isCar ? 'sprCarIdle' : isToxic ? 'sprToxicBarrel' : 'sprBarrel';
+          if (combatHooks?.damagePlayer) {
+            combatHooks.damagePlayer(state, baseDmg, cause, killerSprite, {
+              isExplosion: true,
+              isToxic,
+              isProjectile: true,
+            });
+          } else if (!pl.godMode && !pl.shielding && pl.iframes <= 0 && !(isToxic && pl.mutant === 'frog')) {
+            let dmg = baseDmg;
             if (pl.mutations.includes('boiling_veins')) {
               if (pl.hp <= 4) {
                 dmg = 0;
@@ -626,8 +711,8 @@ export function stepPortal(state: SimState): void {
               pl.hp -= dmg;
               pl.iframes = 5;
               pl.hurtFlashTicks = 6;
-              pl.lastDamageCause = isCar ? 'CAR EXPLOSION' : isToxic ? 'TOXIC BARREL' : 'BARREL EXPLOSION';
-              pl.lastKillerSprite = isCar ? 'sprCarIdle' : isToxic ? 'sprToxicBarrel' : 'sprBarrel';
+              pl.lastDamageCause = cause;
+              pl.lastKillerSprite = killerSprite;
               state.stats.damageTaken += dmg;
               if (pl.hp <= 0) {
                 if (pl.strongSpiritReady) {
@@ -635,6 +720,10 @@ export function stepPortal(state: SimState): void {
                   pl.strongSpiritReady = false;
                   pl.strongSpiritRecharging = false;
                   pl.iframes = 24;
+                } else if (pl.mutant === 'chicken' && pl.headlessTicks === 0 && pl.maxHp > 2) {
+                  pl.hp = 0;
+                  pl.headlessTicks = 150;
+                  pl.iframes = 18;
                 } else {
                   pl.hp = 0;
                   pl.alive = false;
@@ -652,6 +741,37 @@ export function stepPortal(state: SimState): void {
             }
           }
         }
+      }
+    }
+
+    // Clear ordinary solid destructible cover/decor props overlapping the portal core so portals are never blocked
+    // (never touches chests, canisters, generators, statues, fixed Golden Car, or secret props!).
+    for (let i = state.props.length - 1; i >= 0; i--) {
+      const prop = state.props[i]!;
+      if (!prop.solid || prop.opened || prop.hp <= 0) continue;
+      if (!PORTAL_CLEARABLE_SOLID_PROP_KINDS.has(prop.kind)) continue;
+      if (
+        prop.sprite === 'sprVenusCarFixed' ||
+        prop.sprite === 'sprThroneCorpseIdle' ||
+        prop.sprite === 'sprPizzaEntrance' ||
+        prop.sprite === 'sprIceFlowerIdle' ||
+        prop.sprite === 'sprMutantTube'
+      ) {
+        continue;
+      }
+      const clearReach = Math.max(portal.radius + prop.radius + 6, 30);
+      const dx = prop.x - portal.x;
+      const dy = prop.y - portal.y;
+      if (dx * dx + dy * dy <= clearReach * clearReach) {
+        state.props.splice(i, 1);
+        pushDecal(state, {
+          kind: 'rubble',
+          x: prop.x,
+          y: prop.y,
+          angle: 0,
+          scale: 1,
+          color: '#7a7266',
+        });
       }
     }
   }
