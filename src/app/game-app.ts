@@ -13,6 +13,7 @@ import {
   type InputDeviceMode,
   type InputFrame,
   type KeyBindings,
+  type KrunkedQaTelemetry,
   type MutantId,
   type MutationId,
   type PlaytestTelemetry,
@@ -282,6 +283,7 @@ export function evaluateRunUnlocks(
 declare global {
   interface Window {
     __NT_DEBUG__?: DebugBridge;
+    readonly __KRUNKED_QA__?: Readonly<KrunkedQaTelemetry>;
   }
 }
 
@@ -557,6 +559,27 @@ export class GameApp {
       window.addEventListener('gamepadconnected', this.boundUnlock);
       const bridge = this.createDebugBridge();
       window.__NT_DEBUG__ = bridge;
+      Object.defineProperty(window, '__KRUNKED_QA__', {
+        configurable: true,
+        enumerable: true,
+        get: (): Readonly<KrunkedQaTelemetry> => {
+          const t = bridge.getTelemetry();
+          return Object.freeze({
+            screen: t.screen,
+            area: t.areaCode,
+            seed: t.seed ?? this.lastRunSeed,
+            hp: t.hp,
+            maxHp: t.maxHp,
+            x: t.playerX,
+            y: t.playerY,
+            enemiesAlive: t.enemiesAlive,
+            renderFps: t.fps,
+            targetFps: t.targetFps,
+            inputMode: t.inputMode ?? 'kbm',
+            consoleErrors: Object.freeze([...t.consoleErrors]),
+          });
+        },
+      });
       this.devOverlay = new DevPlaytestOverlay(bridge, {
         onVisibilityChange: (open) => this.handlePlaytestDrawerVisibility(open),
       });
@@ -591,6 +614,7 @@ export class GameApp {
       window.removeEventListener('keydown', this.boundCampfireKeyDown);
       window.removeEventListener('error', this.boundWindowError);
       window.removeEventListener('unhandledrejection', this.boundRejection);
+      delete (window as { __KRUNKED_QA__?: Readonly<KrunkedQaTelemetry> }).__KRUNKED_QA__;
     }
   }
 

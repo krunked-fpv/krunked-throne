@@ -1168,6 +1168,21 @@ export interface PlaytestTelemetry {
   playtestDrawerOpen?: boolean;
 }
 
+export interface KrunkedQaTelemetry {
+  readonly screen: GameScreen;
+  readonly area: AreaCode;
+  readonly seed: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly x: number;
+  readonly y: number;
+  readonly enemiesAlive: number;
+  readonly renderFps: number;
+  readonly targetFps: TargetFps;
+  readonly inputMode: InputDeviceMode;
+  readonly consoleErrors: readonly string[];
+}
+
 export interface RenderMotionSample {
   tick: number;
   alpha: number;
