@@ -363,6 +363,109 @@ function isWalkable(tile: number): boolean {
   return tile === TileType.Floor || tile === TileType.FloorCracked || tile === TileType.Carpet;
 }
 
+/**
+ * Aim-angle sine threshold below which held weapons render behind the mutant's
+ * head/shoulders so barrels peek cleanly over the shoulder instead of cutting
+ * across the eyes, while preserving a stable horizontal band in front.
+ */
+export const HELD_WEAPON_BEHIND_SIN_THRESHOLD = -0.15;
+
+export interface HeldWeaponAnchor {
+  x: number;
+  y: number;
+  behindBody: boolean;
+}
+
+/**
+ * Computes the world-space held-weapon grip anchor and front/behind body draw order
+ * across all 360° aim angles for both single-wielding mutants and dual-wielding Steroids.
+ * Keeps weapon butts anchored naturally at the mutant's flank/shoulder while pushing the
+ * orbit outward enough that receivers/barrels clear the face and torso across all angles.
+ */
+export function computeHeldWeaponAnchor(
+  player: Pick<PlayerState, 'mutant' | 'weapons' | 'aimAngle' | 'facing'>,
+  px: number,
+  py: number,
+  isOffhand: boolean,
+  kick: number,
+  aimAngle: number = player.aimAngle,
+  facing: 1 | -1 = player.facing,
+): HeldWeaponAnchor {
+  const cos = Math.cos(aimAngle);
+  const sin = Math.sin(aimAngle);
+  const handSide = isOffhand ? -facing : facing;
+  // Cap visual pullback so heavy-weapon kick (up to 8px in sim) stays punchy without punching into the face
+  const visualKick = Math.min(3.5, Math.max(0, kick) * 0.55);
+  const isDualWielding =
+    player.mutant === 'steroids' && player.weapons[0] !== null && player.weapons[1] !== null;
+
+  if (isDualWielding) {
+    const perpX = -sin;
+    const perpY = cos;
+    const lateralSign = (isOffhand ? -1 : 1) * facing;
+    const x = px + cos * (7 - visualKick) + perpX * lateralSign * 4.5;
+    const y = py + 2.5 + sin * (6 - visualKick) + perpY * lateralSign * 4.5;
+    // Far-side upper offhand layers behind Steroids' head/shoulder when aiming horizontally
+    const behindBody = sin < HELD_WEAPON_BEHIND_SIN_THRESHOLD || (isOffhand && y < py);
+    return { x, y, behindBody };
+  }
+
+  const x = px + handSide * 4 + cos * (4.5 - visualKick);
+  const y = py + 2.5 + sin * (5.5 - visualKick);
+  const behindBody = sin < HELD_WEAPON_BEHIND_SIN_THRESHOLD;
+  return { x, y, behindBody };
+}
+
+/**
+ * Vertical offset from entity center (`entity.y`) to its ground-contact occlusion line
+ * used when testing whether a south wall cap lies strictly below an entity's feet.
+ */
+export const SOUTH_WALL_OCCLUSION_FOOT_OFFSET = 3.5;
+
+/**
+ * Returns true ONLY for non-walkable wall tiles that act as south wall overhang caps:
+ * - Direct south caps with walkable floor immediately to their NORTH (`(tx, ty - 1)`), or
+ * - Enclosed SW/SE inner-corner caps (solid on BOTH west and east so no entity can stand
+ *   horizontally beside them, bordering a direct south cap on the same row).
+ * Pure east/west vertical walls, north walls with solid roof above, T-junction side walls,
+ * and interior wall masses return false and draw in Layer 2 before entities.
+ */
+export function isSouthOccludingWallTile(map: WorldMap, tx: number, ty: number): boolean {
+  if (tx < 0 || ty <= 0 || tx >= map.width || ty >= map.height) return false;
+  const idx = ty * map.width + tx;
+  if (isWalkable(map.tiles[idx]!)) return false;
+
+  const northRow = (ty - 1) * map.width;
+  if (isWalkable(map.tiles[northRow + tx]!)) return true;
+
+  const row = ty * map.width;
+  const westSolid = tx === 0 || !isWalkable(map.tiles[row + (tx - 1)]!);
+  const eastSolid = tx === map.width - 1 || !isWalkable(map.tiles[row + (tx + 1)]!);
+  if (westSolid && eastSolid) {
+    const nwFloor = tx > 0 && isWalkable(map.tiles[northRow + (tx - 1)]!);
+    const neFloor = tx + 1 < map.width && isWalkable(map.tiles[northRow + (tx + 1)]!);
+    if (nwFloor || neFloor) return true;
+  }
+
+  return false;
+}
+
+/**
+ * True 2.5D wall-cap occlusion predicate: a wall tile at `(tx, ty)` may draw over an entity
+ * ONLY when it is a south wall cap (walkable floor to its north) AND its top footprint edge
+ * (`ty * tileSize`) lies strictly below the entity's feet (`wallTopY > entityFootY`).
+ */
+export function shouldWallTileOccludeEntity(
+  map: WorldMap,
+  tx: number,
+  ty: number,
+  entityFootY: number,
+): boolean {
+  if (!isSouthOccludingWallTile(map, tx, ty)) return false;
+  const ts = map.tileSize || TILE_SIZE;
+  return ty * ts > entityFootY;
+}
+
 function raycastWallDistance(
   map: WorldMap,
   startX: number,
@@ -1752,23 +1855,8 @@ export class GameRenderer {
     kick: number,
     aimAngle: number = player.aimAngle,
     facing: 1 | -1 = player.facing,
-  ): { x: number; y: number } {
-    const handSide = isOffhand ? -facing : facing;
-    const isDualWielding =
-      player.mutant === 'steroids' && player.weapons[0] !== null && player.weapons[1] !== null;
-    if (isDualWielding) {
-      const perpX = -Math.sin(aimAngle);
-      const perpY = Math.cos(aimAngle);
-      const dualSign = isOffhand ? -1 : 1;
-      return {
-        x: px + handSide * 4 + perpX * dualSign * 4.5 - Math.cos(aimAngle) * kick,
-        y: py + 1 + perpY * dualSign * 3.5 + (isOffhand ? -1.5 : 1.5) - Math.sin(aimAngle) * kick,
-      };
-    }
-    return {
-      x: px + handSide * 3 - Math.cos(aimAngle) * kick,
-      y: py + 1 - Math.sin(aimAngle) * kick,
-    };
+  ): HeldWeaponAnchor {
+    return computeHeldWeaponAnchor(player, px, py, isOffhand, kick, aimAngle, facing);
   }
 
   private spawnPlayerMuzzleFlashForSlot(state: SimState, slotIndex: 0 | 1): void {
@@ -2389,7 +2477,7 @@ export class GameRenderer {
     // ------------------------------------------------------------------------
     this.renderThroneHallCarpet(ctx, state, true);
     this.renderVenuzCarpet(ctx, state, true);
-    const wallRange = this.renderWallBases(ctx, map, viewLeft, viewTop, w, h, areaDef);
+    const wallRange = this.renderWallBases(ctx, map, viewLeft, viewTop, w, h, pal, areaDef);
 
     // ------------------------------------------------------------------------
     // LAYER 3: Floor Hazards (Revive Areas, Trap Scorch), Settled Live Corpses, Throne Telegraph, Snares, Shadows, Pickups, Portal
@@ -2474,24 +2562,27 @@ export class GameRenderer {
       });
     }
 
-    // Interleave visible 2.5D wall rows (front face + single roof cap at py - 8) at world Y = ty * ts!
-    // Entities north of wall row ty (y < ty * ts) draw behind the 8px roof overhang;
-    // entities in or south of row ty (y >= ty * ts) draw cleanly in front!
+    // Interleave ONLY true south-wall overhang caps (tiles with walkable floor directly north)
+    // at world Y = ty * ts - SOUTH_WALL_OCCLUSION_FOOT_OFFSET (wallTopY > entityFootY).
+    // Pure east/west vertical walls, north walls, and interior wall masses already drew in Layer 2
+    // so hugging an east or west wall NEVER slices a vertical strip off entities or held weapons!
     const ts = map.tileSize || TILE_SIZE;
     const wMask = this.wallRenderMask;
     for (let ty = wallRange.minTy; ty <= wallRange.maxTy; ty++) {
       const rowOffset = ty * map.width;
-      let hasRowWall = false;
+      let hasSouthCapWall = false;
       for (let tx = wallRange.minTx; tx <= wallRange.maxTx; tx++) {
-        if (wMask && wMask[rowOffset + tx]! > 0) {
-          hasRowWall = true;
+        const idx = rowOffset + tx;
+        const wallKind = wMask ? wMask[idx]! : !isWalkable(map.tiles[idx]!) && hasNearbyFloor(map, tx, ty) ? 1 : 0;
+        if (wallKind > 0 && isSouthOccludingWallTile(map, tx, ty)) {
+          hasSouthCapWall = true;
           break;
         }
       }
-      if (!hasRowWall) continue;
+      if (!hasSouthCapWall) continue;
       const rowY = ty;
       drawList.push({
-        sortY: rowY * ts + 0.01,
+        sortY: rowY * ts - SOUTH_WALL_OCCLUSION_FOOT_OFFSET,
         draw: () =>
           this.renderWallRow(
             ctx,
@@ -2502,6 +2593,7 @@ export class GameRenderer {
             wallRange.wallTopSpr,
             wallRange.wallBotSpr,
             pal,
+            'south-cap',
           ),
       });
     }
@@ -2662,6 +2754,7 @@ export class GameRenderer {
     viewTop: number,
     viewW: number,
     viewH: number,
+    pal: { wallTop: string; wallBot: string; wallEdge: string; voidBg: string },
     areaDef?: { wallTopSprite: string; wallBotSprite: string; wallOutSprite: string },
   ): {
     minTx: number;
@@ -2780,6 +2873,12 @@ export class GameRenderer {
       }
     }
 
+    // Pass 2c: Non-south-occluding walls (north wall faces/roofs, east/west vertical wall borders,
+    // and interior wall islands) draw BEFORE entities so hugging vertical walls NEVER clips sprites!
+    for (let ty = minTy; ty <= maxTy; ty++) {
+      this.renderWallRow(ctx, map, ty, minTx, maxTx, wallTopSpr, wallBotSpr, pal, 'base');
+    }
+
     return { minTx, maxTx, minTy, maxTy, wallTopSpr, wallBotSpr };
   }
 
@@ -2787,7 +2886,10 @@ export class GameRenderer {
    * Renders a single horizontal row of 2.5D walls (front faces + ONE roof cap at py - 8 per wall tile,
    * backed by the biome's exact solid roof color so transparent Steam edge pixels melt seamlessly
    * into the continuous outer roof mass with ZERO dark seams and ZERO black void holes).
-   * Called interleaved with Layer 4 entities at sortY = ty * ts for true 2.5D overhang occlusion!
+   * - `pass === 'base'`: renders non-south-occluding tiles (north walls, east/west vertical walls,
+   *   and interior wall islands) in Layer 2 BEFORE entities so vertical walls never slice sprites.
+   * - `pass === 'south-cap'`: renders ONLY south wall overhang caps (walkable floor to their north)
+   *   interleaved with Layer 4 entities at `sortY = ty * ts - SOUTH_WALL_OCCLUSION_FOOT_OFFSET`.
    */
   private renderWallRow(
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
@@ -2798,6 +2900,7 @@ export class GameRenderer {
     wallTopSpr: string,
     wallBotSpr: string,
     pal: { wallTop: string; wallBot: string; wallEdge: string; voidBg: string },
+    pass: 'base' | 'south-cap',
   ): void {
     const ts = map.tileSize || TILE_SIZE;
     const overhang = 8;
@@ -2807,12 +2910,16 @@ export class GameRenderer {
     const wMask = this.wallRenderMask;
     const isSteam = this.bundle.sourceMode === 'steam';
     const roofColor = getBiomeRoofColor(map.biome, isSteam);
+    const matchesPass = (tx: number, rowY: number): boolean => {
+      const isSouthCap = isSouthOccludingWallTile(map, tx, rowY);
+      return pass === 'south-cap' ? isSouthCap : !isSouthCap;
+    };
 
-    // 1. 2.5D south front faces (sprWall*Bot) for south-facing tiles in this row
+    // 1. 2.5D south front faces (sprWall*Bot) for south-facing tiles belonging to this pass
     for (let tx = minTx; tx <= maxTx; tx++) {
       const idx = row + tx;
       const mask = map.wallMask[idx]!;
-      if ((mask & 16) === 0) continue;
+      if ((mask & 16) === 0 || !matchesPass(tx, ty)) continue;
       const px = tx * ts;
       const variant = map.floorVariants[idx] ?? ((tx * 3 + ty * 7) & 3);
       const drew = this.sprites.draw(ctx, wallBotSpr, px, py, { frame: variant, pixelSnap: true });
@@ -2832,7 +2939,7 @@ export class GameRenderer {
     for (let tx = minTx; tx <= maxTx; tx++) {
       const idx = row + tx;
       const wallKind = wMask ? wMask[idx]! : !isWalkable(map.tiles[idx]!) && hasNearbyFloor(map, tx, ty) ? 1 : 0;
-      if (wallKind === 0) continue;
+      if (wallKind === 0 || !matchesPass(tx, ty)) continue;
 
       const px = tx * ts;
       const mask = map.wallMask[idx]!;
@@ -2881,20 +2988,29 @@ export class GameRenderer {
     }
 
     // 3. Subtle biome roof decals (sprTopDecalCave/InvCave/City/Jungle/PizzaSewers/Scrapyard/Sewers)
-    //    on intact 2x2 wall-top islands (stamped on the odd/south row of each 2x2 block so both rows'
-    //    roof caps are already drawn and decals NEVER overhang onto walkable floor!).
+    //    on intact 2x2 wall-top islands.
+    //    - In 'base' pass: stamp 2x2 blocks whose top row (ty - 1) has NO south-cap tiles (all 4 tiles already drawn).
+    //    - In 'south-cap' pass: stamp 2x2 blocks whose top row IS `ty` (odd south row = ty + 1, already drawn in 'base')
+    //      whenever at least one upper tile is a south cap, preserving exact 2.5D layering with zero clipping!
     const topDecalSpr = resolveBiomeTopDecalSprite(map.biome);
-    if (topDecalSpr && (ty & 1) === 1 && ty > 0 && this.sprites.hasSprite(topDecalSpr)) {
+    const decalOddTy = pass === 'base' ? ty : ty + 1;
+    const canStampDecalRow =
+      pass === 'base'
+        ? (decalOddTy & 1) === 1 && decalOddTy > 0
+        : (decalOddTy & 1) === 1 && decalOddTy < map.height;
+    if (topDecalSpr && canStampDecalRow && this.sprites.hasSprite(topDecalSpr)) {
       const decalDef = this.sprites.getSprite(topDecalSpr)!;
       const mw = map.width;
       const startTx = Math.max(0, minTx & ~1);
       const endTx = Math.min(mw - 2, maxTx);
-      const prevRow = (ty - 1) * mw;
+      const topRowY = decalOddTy - 1;
+      const topRowOff = topRowY * mw;
+      const botRowOff = decalOddTy * mw;
       for (let tx = startTx; tx <= endTx; tx += 2) {
-        const i00 = prevRow + tx;
-        const i10 = prevRow + tx + 1;
-        const i01 = row + tx;
-        const i11 = row + tx + 1;
+        const i00 = topRowOff + tx;
+        const i10 = topRowOff + tx + 1;
+        const i01 = botRowOff + tx;
+        const i11 = botRowOff + tx + 1;
         if (
           isWalkable(map.tiles[i00]!) ||
           isWalkable(map.tiles[i10]!) ||
@@ -2903,17 +3019,22 @@ export class GameRenderer {
         ) {
           continue;
         }
+        const hasUpperSouthCap =
+          isSouthOccludingWallTile(map, tx, topRowY) || isSouthOccludingWallTile(map, tx + 1, topRowY);
+        if (pass === 'base' ? hasUpperSouthCap : !hasUpperSouthCap) {
+          continue;
+        }
         const hasWallIsland = wMask
           ? wMask[i00]! > 0 || wMask[i10]! > 0 || wMask[i01]! > 0 || wMask[i11]! > 0
           : true;
         if (!hasWallIsland) continue;
 
-        let h = Math.imul((tx >> 1) + 19, 374761393) ^ Math.imul((ty >> 1) + 53, 668265263);
+        let h = Math.imul((tx >> 1) + 19, 374761393) ^ Math.imul((decalOddTy >> 1) + 53, 668265263);
         h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
         if (h % 7 !== 0) continue;
 
         const cx = (tx + 1) * ts;
-        const cy = ty * ts - overhang;
+        const cy = decalOddTy * ts - overhang;
         const drawX = cx - decalDef.width * 0.5 + decalDef.originX;
         const drawY = cy - decalDef.height * 0.5 + decalDef.originY;
         const frame = (h >>> 4) % Math.max(1, decalDef.frames.length);
@@ -4042,7 +4163,6 @@ export class GameRenderer {
           ? -1
           : 1
         : player.facing;
-    const aimingUp = Math.sin(renderAimAngle) < 0;
     const activeSlotIdx = player.activeSlot;
     const offhandSlotIdx: 0 | 1 = activeSlotIdx === 0 ? 1 : 0;
     const activeWeaponSlot = player.weapons[activeSlotIdx];
@@ -4052,6 +4172,7 @@ export class GameRenderer {
       slot: PlayerState['weapons'][0] | null,
       slotIdx: 0 | 1,
       isOffhand: boolean,
+      targetBehindBody: boolean,
     ): void => {
       if (!slot || !player.alive) return;
       const wepDef = this.data.getWeapon(slot.weaponId);
@@ -4060,9 +4181,9 @@ export class GameRenderer {
       const kick = this.getInterpolatedWeaponKick(state, slotIdx, alpha);
       const flipY = Math.cos(renderAimAngle) < 0;
 
-      // Authentic Nuclear Throne weapon holding with separated Steroids dual-wield anchors:
+      // Authentic Nuclear Throne weapon holding with outward orbit clearance and separated Steroids dual-wield anchors:
       // - Melee weapons rest cocked at ±1.48 rad and snap across independently per hand!
-      // - Ranged weapons kick cleanly along recoil vector with upward barrel tilt.
+      // - Ranged weapons kick cleanly along recoil vector with upward barrel tilt without clipping into the face.
       const baseAnchor = this.computeHeldWeaponAnchor(
         player,
         px,
@@ -4072,6 +4193,8 @@ export class GameRenderer {
         renderAimAngle,
         renderFacing,
       );
+      if (baseAnchor.behindBody !== targetBehindBody) return;
+
       let drawAngle = renderAimAngle;
       let anchorX = baseAnchor.x;
       let anchorY = baseAnchor.y;
@@ -4081,8 +4204,8 @@ export class GameRenderer {
         const swingAnim = this.meleeSwingAnims[slotIdx];
         const swingSweep = (1 - swingAnim * 1.15) * 1.48 * side;
         drawAngle = renderAimAngle + swingSweep;
-        anchorX = baseAnchor.x + Math.cos(renderAimAngle) * (2 + swingAnim * 3);
-        anchorY = baseAnchor.y + Math.sin(renderAimAngle) * (2 + swingAnim * 3);
+        anchorX = baseAnchor.x + Math.cos(renderAimAngle) * (swingAnim * 3);
+        anchorY = baseAnchor.y + Math.sin(renderAimAngle) * (swingAnim * 3);
         wepFlipY = side < 0;
       } else {
         // Snappy upward recoil flip on firing (classic Vlambeer gun feel!)
@@ -4096,6 +4219,8 @@ export class GameRenderer {
         frame: 0,
         rotation: drawAngle,
         flipY: wepFlipY,
+        scaleX: 1,
+        scaleY: 1,
         pixelSnap,
       });
       if (!drewWep) {
@@ -4151,10 +4276,9 @@ export class GameRenderer {
       }
     };
 
-    if (aimingUp) {
-      drawHeldWeapon(offhandSlot, offhandSlotIdx, true);
-      drawHeldWeapon(activeWeaponSlot, activeSlotIdx, false);
-    }
+    // Behind-body weapon pass (upward arc sin < -0.15, plus Steroids far-side upper offhand)
+    drawHeldWeapon(offhandSlot, offhandSlotIdx, true, true);
+    drawHeldWeapon(activeWeaponSlot, activeSlotIdx, false, true);
 
     // Floating Crown behind player
     if (state.crown !== 'none' && player.alive) {
@@ -4238,10 +4362,9 @@ export class GameRenderer {
       ctx.fillRect(x - 5, y - 5, 10, 10);
     }
 
-    if (!aimingUp) {
-      drawHeldWeapon(offhandSlot, offhandSlotIdx, true);
-      drawHeldWeapon(activeWeaponSlot, activeSlotIdx, false);
-    }
+    // Front-of-body weapon pass (horizontal, downward, and down-diagonal aim arcs)
+    drawHeldWeapon(offhandSlot, offhandSlotIdx, true, false);
+    drawHeldWeapon(activeWeaponSlot, activeSlotIdx, false, false);
 
     // Crystal Shield dome overlay (golden sprShieldB for B-skin!) & sprShieldDisappear shatter animation on release
     if (player.shielding && player.alive) {

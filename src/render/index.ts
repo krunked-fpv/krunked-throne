@@ -43,8 +43,14 @@ export {
 export { LightingPass, type DynamicLight } from './lighting';
 export {
   GameRenderer,
+  HELD_WEAPON_BEHIND_SIN_THRESHOLD,
+  SOUTH_WALL_OCCLUSION_FOOT_OFFSET,
   clampCenteredLabelX,
+  computeHeldWeaponAnchor,
   isSmoothMotionEnabled,
+  isSouthOccludingWallTile,
   lerpPosSafe,
+  shouldWallTileOccludeEntity,
+  type HeldWeaponAnchor,
   type RenderInputDeviceMode,
 } from './renderer';
