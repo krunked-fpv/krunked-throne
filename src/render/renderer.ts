@@ -4657,6 +4657,25 @@ export class GameRenderer {
       ctx.restore();
     }
 
+    const hasEnemyGun =
+      !isLilHunterSpiral && Boolean(def?.sprites.gun && this.sprites.hasSprite(def.sprites.gun));
+    const enemyGunBehindBody =
+      hasEnemyGun && Math.sin(enemy.aimAngle) < HELD_WEAPON_BEHIND_SIN_THRESHOLD;
+    const drawEnemyGun = (): void => {
+      if (!hasEnemyGun || !def?.sprites.gun) return;
+      this.sprites.draw(ctx, def.sprites.gun, ex + tremorX + enemy.facing * 4, drawY + 1, {
+        rotation: enemy.aimAngle,
+        flipY: Math.cos(enemy.aimAngle) < 0,
+        flashWhite: pureWhiteFlash,
+        pixelSnap,
+      });
+    };
+
+    // Upward-aimed enemy held weapons draw behind head/body (parity with player held-weapon layering)
+    if (enemyGunBehindBody) {
+      drawEnemyGun();
+    }
+
     const enemyFrame =
       hasNativeHurt && enemy.hurtFlashTicks > 0
         ? enemy.hurtFlashTicks >= 3
@@ -4689,14 +4708,9 @@ export class GameRenderer {
       ctx.fillRect(x + 1, y - 3, 2, 2);
     }
 
-    // Enemy held weapon if defined (hidden during Lil' Hunter out-of-control death spiral)
-    if (!isLilHunterSpiral && def?.sprites.gun && this.sprites.hasSprite(def.sprites.gun)) {
-      this.sprites.draw(ctx, def.sprites.gun, ex + tremorX + enemy.facing * 4, drawY + 1, {
-        rotation: enemy.aimAngle,
-        flipY: Math.cos(enemy.aimAngle) < 0,
-        flashWhite: pureWhiteFlash,
-        pixelSnap,
-      });
+    // Enemy held weapon if defined (front pass when not aiming north behind head)
+    if (hasEnemyGun && !enemyGunBehindBody) {
+      drawEnemyGun();
     }
 
     // Authentic Nuclear Throne does not draw floating '!' RPG alert popups over enemies.

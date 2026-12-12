@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MUSIC_MODE,
   DEFAULT_TARGET_FPS,
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH_16_9,
@@ -15,6 +16,7 @@ import {
   type InputFrame,
   type KeyBindings,
   type KrunkedQaTelemetry,
+  type MusicMode,
   type MutantId,
   type MutationId,
   type PlaytestTelemetry,
@@ -28,9 +30,11 @@ import {
   createFallbackBundle,
   getAssetModePreference,
   hasCachedLocalAssets,
+  hasManifestMusicTracks,
   loadAssets,
   loadCachedLocalBundle,
   loadLocalAssetsFromFiles,
+  overlayBuiltinMusicManifest,
   overlayBuiltinRasterAtlas,
   saveCachedLocalAssets,
   setAssetModePreference,
@@ -394,6 +398,29 @@ export function computeRenderSlotTolerance(targetFps: TargetFps): number {
   return Math.min(0.002, renderPeriod * 0.12);
 }
 
+/**
+ * Resolves active boss music status for the current simulation state.
+ * Sleeping bosses (3-3 Big Dog and 7-3 Throne I before wake) return `activeBossId: null`
+ * so the stage plays its Scrapyard / Palace area track immediately until the boss wakes.
+ */
+export function getBossMusicStatus(state: SimState | null): {
+  activeBossId: BossId | null;
+  bossDefeated: boolean;
+} {
+  const boss = state?.boss;
+  if (!boss || !state) {
+    return { activeBossId: null, bossDefeated: false };
+  }
+  if (boss.defeated) {
+    return { activeBossId: null, bossDefeated: true };
+  }
+  const ent = state.enemies.find((e) => e.id === boss.entityId);
+  if (ent && ent.aiState === 'sleep') {
+    return { activeBossId: null, bossDefeated: false };
+  }
+  return { activeBossId: boss.bossId, bossDefeated: false };
+}
+
 export class GameApp {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
@@ -513,6 +540,7 @@ export class GameApp {
       this.hasServerSteam = await this.probeServerSteamManifest('/nt-assets');
     }
 
+    this.syncMusicModeForBundle();
     const save = this.saveManager.getData();
 
     this.audio = new AudioEngine({
@@ -1433,19 +1461,18 @@ export class GameApp {
     activeBossId: BossId | null;
     bossDefeated: boolean;
   } {
-    const boss = state?.boss;
-    if (!boss || !state) {
-      return { activeBossId: null, bossDefeated: false };
+    return getBossMusicStatus(state);
+  }
+
+  private syncMusicModeForBundle(): void {
+    const save = this.saveManager.getData();
+    if (save.musicModeExplicit) return;
+    const hasRealMusic =
+      this.bundle.sourceMode === 'steam' || hasManifestMusicTracks(this.bundle.manifest);
+    const desiredMode: MusicMode = hasRealMusic ? 'full' : DEFAULT_MUSIC_MODE;
+    if (save.audio.musicMode !== desiredMode) {
+      this.saveManager.setAutoMusicMode(desiredMode);
     }
-    if (boss.defeated) {
-      return { activeBossId: null, bossDefeated: true };
-    }
-    // Sleeping bosses (e.g. 3-3 Big Dog & 7-3 The Throne before wake) keep ambient/area music until awake
-    const ent = state.enemies.find((e) => e.id === boss.entityId);
-    if (ent && ent.aiState === 'sleep') {
-      return { activeBossId: null, bossDefeated: false };
-    }
-    return { activeBossId: boss.bossId, bossDefeated: false };
   }
 
   private checkLowHpAudioCue(state: SimState): void {
@@ -2244,12 +2271,14 @@ export class GameApp {
     this.renderer.setBundle(nextBundle);
     this.hud.setBundle(nextBundle);
     this.menus.setBundle(nextBundle);
+    this.syncMusicModeForBundle();
     // Defer track start to syncMusicRouting() below so live Built-In <-> Steam toggles never double-fetch mus/ThemeA
     this.audio.setAssetSource(nextBundle.manifest, {
       baseUrl: nextBundle.baseUrl || '/nt-assets',
       resolveAudioUrl: (relPath) => nextBundle.getAudioUrl(relPath),
       reestablishTracks: false,
     });
+    this.audio.applySettings?.(this.saveManager.getData().audio);
     if (nextBundle.sourceMode === 'steam') {
       this.preloadCoreSteamAudio();
       if (this.simState) {
@@ -2265,7 +2294,11 @@ export class GameApp {
     setAssetModePreference('builtin');
     const fallback = createFallbackBundle();
     fallback.origin = 'fallback';
-    const overlaid = await overlayBuiltinRasterAtlas(fallback);
+    await Promise.all([
+      overlayBuiltinRasterAtlas(fallback),
+      overlayBuiltinMusicManifest(fallback),
+    ]);
+    const overlaid = fallback;
     if (seq !== this.assetSwitchSeq) {
       overlaid.dispose?.();
       return;

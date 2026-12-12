@@ -437,9 +437,9 @@ describe('parity-app-audio: Music & Ambience Routing (Steam + Synth + Loop B-Tra
       ambienceTrack: 'amb/106',
     });
 
-    // 7-3 before waking The Throne -> mus/Boss4Silence; awake -> mus/Boss4A; Throne II -> mus/Boss4B; defeated -> mus/BossDead
+    // 7-3 before waking The Throne -> Palace area track (mus/7); awake -> mus/Boss4A; Throne II -> mus/Boss4B; defeated -> mus/BossDead
     expect(resolveMusicRoute({ areaCode: '7-3', biome: 'palace', bossId: null }, steam).musicTrack).toBe(
-      'mus/Boss4Silence',
+      'mus/7',
     );
     expect(
       resolveMusicRoute({ areaCode: '7-3', biome: 'palace', bossId: 'nuclear_throne', loop: 0 }, steam).musicTrack,
@@ -811,7 +811,7 @@ describe('parity-app-audio: GameApp Loop Integration, Sleeping Boss Music, Curso
     internal.handleMenuAction({ type: 'open_screen', screen: 'options' });
     expect(internal.audio.isPaused()).toBe(true);
 
-    // 3. Sleeping boss on 7-3 plays Boss4Silence until woken, then Boss4, then BossDead on defeat!
+    // 3. Sleeping boss on 7-3 plays Palace area track (mus/7) until woken, then Boss4A, then BossDead on defeat!
     bridge.warpArea('7-3', 0);
     expect(internal.simState).not.toBeNull();
     const st = internal.simState!;
@@ -825,7 +825,7 @@ describe('parity-app-audio: GameApp Loop Integration, Sleeping Boss Music, Curso
       if (throneEnt) {
         throneEnt.aiState = 'sleep';
         internal.syncMusicRouting();
-        expect(internal.audio.getStats().currentMusic).toBe('mus/Boss4Silence');
+        expect(internal.audio.getStats().currentMusic).toBe('mus/7');
 
         // Wake Throne -> boss combat track
         throneEnt.aiState = 'idle';
@@ -839,7 +839,7 @@ describe('parity-app-audio: GameApp Loop Integration, Sleeping Boss Music, Curso
       }
     }
 
-    // 4. Sleeping Big Dog on 3-3 plays silent Scrapyard ambience (no music) until awake, then mus/Boss2
+    // 4. Sleeping Big Dog on 3-3 plays Scrapyard area track (mus/3 + amb/3) until awake, then mus/Boss2
     bridge.warpArea('3-3', 0);
     const st33 = internal.simState!;
     if (st33.boss) {
@@ -847,7 +847,7 @@ describe('parity-app-audio: GameApp Loop Integration, Sleeping Boss Music, Curso
       if (dogEnt) {
         dogEnt.aiState = 'sleep';
         internal.syncMusicRouting();
-        expect(internal.audio.getStats().currentMusic).toBeNull();
+        expect(internal.audio.getStats().currentMusic).toBe('mus/3');
         expect(internal.audio.getStats().currentAmbience).toBe('amb/3');
         dogEnt.aiState = 'idle';
         internal.syncMusicRouting();
@@ -1083,7 +1083,7 @@ describe('parity-app-audio: GameApp Loop Integration, Sleeping Boss Music, Curso
 
       // Music routing for 3-3 sleeping Big Dog & mutation_select / ultra_select
       expect(resolveMusicRoute({ areaCode: '3-3', biome: 'scrapyard', bossId: null }, steam)).toMatchObject({
-        musicTrack: null,
+        musicTrack: 'mus/3',
         ambienceTrack: 'amb/3',
       });
       expect(resolveMusicRoute({ areaCode: '3-3', biome: 'scrapyard', bossId: 'big_dog' }, steam)).toMatchObject({
@@ -1184,7 +1184,7 @@ describe('parity-app-audio: GameApp Loop Integration, Sleeping Boss Music, Curso
 
       bridge.warpArea('7-3', 0);
       expect(playMusicSpy).toHaveBeenCalledTimes(1);
-      expect(playMusicSpy).toHaveBeenLastCalledWith('mus/Boss4Silence');
+      expect(playMusicSpy).toHaveBeenLastCalledWith('mus/7');
 
       playMusicSpy.mockClear();
       bridge.warpArea('1-1', 1);

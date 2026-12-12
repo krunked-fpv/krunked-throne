@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AssetManifest, OracleData, TexturePageDef } from '@/contracts';
-import { createFallbackManifest, loadManifestNode } from '@/assets';
+import { BUILTIN_MUSIC_SLOTS, createFallbackManifest, loadManifestNode } from '@/assets';
 import {
   AREAS,
   AREA_CODES,
@@ -51,6 +51,9 @@ interface GateReport {
 }
 
 const FORBIDDEN_EXTENSIONS = /\.(win|exe|dll|ogg|wav|mp3|yytex)$/i;
+const ALLOWED_CLEANROOM_MUSIC_OGG_RE = /^public\/music\/kt-[a-z0-9-]+\.ogg$/;
+const CLEANROOM_MUSIC_FILENAME_RE = /^kt-[a-z0-9-]+\.ogg$/;
+const BUILTIN_MUSIC_SLOT_SET = new Set<string>(BUILTIN_MUSIC_SLOTS);
 const CORE_FONTS = ['fntChat', 'fntL', 'fntM0', 'fntM1', 'fntM1x', 'fntSmall'] as const;
 
 const CORE_ORACLE_OBJECTS: ReadonlyArray<{ label: string; aliases: readonly string[] }> = [
@@ -68,7 +71,87 @@ const CORE_ORACLE_OBJECTS: ReadonlyArray<{ label: string; aliases: readonly stri
   { label: 'Portal', aliases: ['Portal'] },
 ];
 
+function hasOggHeader(filePath: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.alloc(4);
+    const bytesRead = fs.readSync(fd, buf, 0, 4, 0);
+    fs.closeSync(fd);
+    return bytesRead === 4 && buf.toString('ascii') === 'OggS';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates `public/music/manifest.json` (when present) and returns the exact set of
+ * clean-room operator-authored `public/music/kt-*.ogg` paths explicitly declared in it.
+ * Any `.ogg` not in this set (including retail `mus*.ogg`, `amb*.ogg`, `snd*.ogg`, or
+ * undeclared files) still fails Gate A immediately.
+ */
+function loadDeclaredBuiltinMusicOggs(errors: string[]): Set<string> {
+  const declared = new Set<string>();
+  const musicDir = path.resolve(process.cwd(), 'public', 'music');
+  const manifestPath = path.join(musicDir, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    return declared;
+  }
+
+  try {
+    const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+      version?: unknown;
+      tracks?: unknown;
+    };
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      raw.version !== 1 ||
+      !raw.tracks ||
+      typeof raw.tracks !== 'object' ||
+      Array.isArray(raw.tracks)
+    ) {
+      errors.push('public/music/manifest.json has invalid schema (expected { "version": 1, "tracks": { ... } })');
+      return declared;
+    }
+
+    const verifiedDisk = new Set<string>();
+    for (const [slot, val] of Object.entries(raw.tracks as Record<string, unknown>)) {
+      if (!BUILTIN_MUSIC_SLOT_SET.has(slot)) {
+        errors.push(`public/music/manifest.json declares unknown track slot "${slot}"`);
+        continue;
+      }
+      if (typeof val !== 'string' || !CLEANROOM_MUSIC_FILENAME_RE.test(val.trim())) {
+        errors.push(
+          `public/music/manifest.json slot "${slot}" must reference a clean-room "kt-*.ogg" filename, got ${JSON.stringify(val)}`,
+        );
+        continue;
+      }
+      const filename = val.trim();
+      const repoRelPath = `public/music/${filename}`;
+      if (!verifiedDisk.has(repoRelPath)) {
+        verifiedDisk.add(repoRelPath);
+        const fullPath = path.resolve(musicDir, filename);
+        if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile() || fs.statSync(fullPath).size <= 0) {
+          errors.push(`public/music/manifest.json references missing/empty file "${repoRelPath}"`);
+          continue;
+        }
+        if (!hasOggHeader(fullPath)) {
+          errors.push(`public/music/manifest.json file "${repoRelPath}" is not a valid Ogg container (missing OggS header)`);
+          continue;
+        }
+      }
+      declared.add(repoRelPath);
+    }
+  } catch (err) {
+    errors.push(`Failed parsing public/music/manifest.json: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  return declared;
+}
+
 function checkGitTrackedFiles(errors: string[]): { trackedFilesCount: number; violations: string[] } {
+  const declaredBuiltinMusicOggs = loadDeclaredBuiltinMusicOggs(errors);
+
   let stdout = '';
   try {
     stdout = execFileSync('git', ['ls-files'], {
@@ -91,10 +174,17 @@ function checkGitTrackedFiles(errors: string[]): { trackedFilesCount: number; vi
     if (
       file === '.nt-assets' ||
       file.startsWith('.nt-assets/') ||
-      file.includes('/.nt-assets/') ||
-      FORBIDDEN_EXTENSIONS.test(file)
+      file.includes('/.nt-assets/')
     ) {
       violations.push(file);
+      continue;
+    }
+    if (FORBIDDEN_EXTENSIONS.test(file)) {
+      const isAllowedCleanroomOgg =
+        ALLOWED_CLEANROOM_MUSIC_OGG_RE.test(file) && declaredBuiltinMusicOggs.has(file);
+      if (!isAllowedCleanroomOgg) {
+        violations.push(file);
+      }
     }
   }
 

@@ -215,21 +215,8 @@ export function getMusicTrack(
     return resolveCandidateKey(candidates, manifest?.music);
   }
 
-  // 4. Sleeping boss intros:
-  //    - 3-3 Scrapyard before waking Big Dog: silent Scrapyard ambience (no music track until wake)
-  //    - 7-3 Palace Throne carpet approach before waking The Throne: Boss4Silence
-  if (areaCode === '3-3' && !bossId) {
-    return null;
-  }
-
-  if (areaCode === '7-3' && !bossId) {
-    return resolveCandidateKey(
-      ['mus/Boss4Silence', 'musBoss4Silence'],
-      manifest?.music
-    );
-  }
-
-  // 5. Biome / Area resolution (Loop 1+ B-tracks; HQ mus/106b plays ONLY for Rogue!)
+  // 4. Biome / Area resolution (including 3-3 Big Dog & 7-3 Throne I while boss is asleep;
+  //    Loop 1+ B-tracks; HQ mus/106b plays ONLY for Rogue!)
   let effectiveBiome = biome;
   if (!effectiveBiome && areaCode && AREA_CODE_TO_BIOME[areaCode]) {
     effectiveBiome = AREA_CODE_TO_BIOME[areaCode];

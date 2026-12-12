@@ -1056,6 +1056,9 @@ export const DEFAULT_AMBIENCE_VOLUME = 0.5;
 /** FULL OST = music + ambience, AMBIENCE = wind/fire/drips only, OFF = neither. SFX are unaffected. */
 export type MusicMode = 'full' | 'ambience' | 'off';
 
+/** Built-In mode defaults to atmospheric wasteland ambience until custom Steam or public/music/ tracks load. */
+export const DEFAULT_MUSIC_MODE: MusicMode = 'ambience';
+
 export interface AudioSettings {
   masterVolume: number; // 0..1
   sfxVolume: number; // 0..1
@@ -1122,6 +1125,10 @@ export interface SaveData {
   musicVolumeDefaultMigrated?: boolean;
   /** Set once untouched saves on the previous 10% music default have been raised to DEFAULT_MUSIC_VOLUME (35%). */
   musicVolume35Migrated?: boolean;
+  /** Set once untouched saves on the previous 'full' musicMode default have moved to 'ambience'. */
+  builtinAmbienceDefaultMigrated?: boolean;
+  /** Set once the player explicitly picks a MUSIC MODE in Options (or already chose 'off'/'ambience' pre-migration). */
+  musicModeExplicit?: boolean;
   /** Set once the legacy 4:3 / 120 FPS render default migration to 16:9 / UNCAPPED (0) has run. */
   renderDefaults16x9UncappedMigrated?: boolean;
   selectedMutant: MutantId;

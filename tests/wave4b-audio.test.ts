@@ -551,8 +551,8 @@ describe('wave4b: MUSIC MODE', () => {
     }
   }
 
-  it('defaults to FULL OST and persists each mode across reloads', () => {
-    expect(createDefaultSaveData().audio.musicMode).toBe('full');
+  it('defaults to AMBIENCE and persists each mode across reloads', () => {
+    expect(createDefaultSaveData().audio.musicMode).toBe('ambience');
     const storage = new MemoryStorage();
     for (const mode of ['ambience', 'off', 'full'] as const) {
       new SaveManager(storage).updateAudio({ musicMode: mode });
@@ -568,10 +568,10 @@ describe('wave4b: MUSIC MODE', () => {
     const storage = new MemoryStorage();
     storage.setItem(SAVE_STORAGE_KEY, JSON.stringify(old));
     const migrated = new SaveManager(storage).getData().audio;
-    expect(migrated).toMatchObject({ musicMode: 'full', musicVolume: 0.31, sfxVolume: 0.42 });
+    expect(migrated).toMatchObject({ musicMode: 'ambience', musicVolume: 0.31, sfxVolume: 0.42 });
     for (const bad of ['loud', 7, null, {}, []]) {
       old.audio.musicMode = bad;
-      expect(validateSaveData(old).audio.musicMode).toBe('full');
+      expect(validateSaveData(old).audio.musicMode).toBe('ambience');
     }
   });
 
@@ -606,12 +606,14 @@ describe('wave4b: MUSIC MODE', () => {
     expect(press({ navLeft: true })).toContainEqual({ type: 'update_audio', partial: { musicMode: 'off' } });
   });
 
-  it('gates the procedural sequencer: FULL = both, AMBIENCE = bed only, OFF = neither', () => {
+  it('gates the procedural sequencer: AMBIENCE default, FULL = both, AMBIENCE = bed only, OFF = neither', () => {
     const engine = new AudioEngine({ context: mockContext(), manifest: fallbackManifest });
     const seq = (engine as unknown as { synthSequencer: { isPlayingMusic(): boolean; isPlayingAmbience(): boolean } }).synthSequencer;
     const state = () => [seq.isPlayingMusic(), seq.isPlayingAmbience()];
     engine.playMusic('mus/1');
     engine.playAmbience('amb/1');
+    expect(state()).toEqual([false, true]); // Built-In without custom tracks defaults to AMBIENCE
+    engine.applySettings({ musicMode: 'full' });
     expect(state()).toEqual([true, true]);
     engine.applySettings({ musicMode: 'ambience' });
     expect(state()).toEqual([false, true]);

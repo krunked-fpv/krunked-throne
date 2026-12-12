@@ -1,5 +1,21 @@
-export type { AssetBundle, AssetBundleOrigin, LoadAssetsOptions, TextureImageSource } from './loader';
-export { loadAssets, loadManifestNode, overlayBuiltinRasterAtlas } from './loader';
+export type {
+  AssetBundle,
+  AssetBundleOrigin,
+  BuiltinMusicManifest,
+  BuiltinMusicSlot,
+  LoadAssetsOptions,
+  TextureImageSource,
+} from './loader';
+export {
+  BUILTIN_MUSIC_SLOTS,
+  BUILTIN_MUSIC_SLOT_KEYS,
+  applyBuiltinMusicManifest,
+  hasManifestMusicTracks,
+  loadAssets,
+  loadManifestNode,
+  overlayBuiltinMusicManifest,
+  overlayBuiltinRasterAtlas,
+} from './loader';
 export { createFallbackBundle, createFallbackManifest } from './fallback';
 export type { DataWinParseResult, LocalAssetResult } from './browser-extractor';
 export {

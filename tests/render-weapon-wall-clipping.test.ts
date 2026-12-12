@@ -10,7 +10,8 @@ import {
 import { createFallbackBundle } from '@/assets';
 import { createGameDataProvider } from '@/app/data-adapter';
 import { computeWallAutotile } from '@/sim/collision/grid';
-import { createRunState } from '@/sim/entities';
+import { SeededRng } from '@/sim/core';
+import { createRunState, createEnemyEntity } from '@/sim/entities';
 import {
   GameRenderer,
   HELD_WEAPON_BEHIND_SIN_THRESHOLD,
@@ -344,6 +345,78 @@ describe('Held Weapon Anchor Clearance & Layer Ordering (Backlog #13)', () => {
     expect(suBody).toBeDefined();
     expect(suWep).toBeDefined();
     expect(suWep!.order).toBeGreaterThan(suBody!.order);
+  });
+
+  it('draws armed enemy guns BEFORE enemy body when aiming north and AFTER enemy body when aiming horizontally or south (Backlog #14)', () => {
+    const bundle = createFallbackBundle();
+    // In headless Node without DOM canvas, hydrate stub texture pages so SpriteRenderer.hasSprite() matches browser behavior
+    for (const page of bundle.manifest.textures) {
+      bundle.textures.set(page.id, { width: page.width, height: page.height } as unknown as HTMLCanvasElement);
+    }
+    const data = createGameDataProvider();
+    const map = makeBoxRoomMap(14, 12);
+
+    const armedEnemies: ReadonlyArray<{
+      defId: 'bandit' | 'sniper' | 'gator' | 'snow_bandit';
+      bodySprite: string;
+      gunSprite: string;
+    }> = [
+      { defId: 'bandit', bodySprite: 'sprBanditIdle', gunSprite: 'sprBanditGun' },
+      { defId: 'sniper', bodySprite: 'sprSniperIdle', gunSprite: 'sprSniperGun' },
+      { defId: 'gator', bodySprite: 'sprGatorIdle', gunSprite: 'sprGatorShotgun' },
+      { defId: 'snow_bandit', bodySprite: 'sprSnowBanditIdle', gunSprite: 'sprSnowBanditGun' },
+    ];
+
+    const aimCases: ReadonlyArray<{
+      label: string;
+      angle: number;
+      facing: 1 | -1;
+      expectBehind: boolean;
+    }> = [
+      { label: 'north', angle: -Math.PI / 2, facing: 1, expectBehind: true },
+      { label: 'north-west', angle: (-3 * Math.PI) / 4, facing: -1, expectBehind: true },
+      { label: 'east', angle: 0, facing: 1, expectBehind: false },
+      { label: 'slightly-up-right', angle: -0.08, facing: 1, expectBehind: false },
+      { label: 'down-left', angle: (3 * Math.PI) / 4, facing: -1, expectBehind: false },
+      { label: 'south', angle: Math.PI / 2, facing: 1, expectBehind: false },
+    ];
+
+    for (const { defId, bodySprite, gunSprite } of armedEnemies) {
+      for (const { label, angle, facing, expectBehind } of aimCases) {
+        const renderer = new GameRenderer(bundle, data);
+        const state = createRunState({ mutant: 'fish', seed: 77 });
+        state.areaCode = '2-1';
+        state.biome = 'sewers';
+        state.map = map;
+        state.props = [];
+        state.player.x = 64;
+        state.player.y = 96;
+        state.player.prevX = 64;
+        state.player.prevY = 96;
+
+        const enemy = createEnemyEntity(state, defId, 112, 96, new SeededRng(77));
+        enemy.prevX = enemy.x;
+        enemy.prevY = enemy.y;
+        enemy.vx = 0;
+        enemy.vy = 0;
+        enemy.aimAngle = angle;
+        enemy.facing = facing;
+        state.enemies = [enemy];
+
+        const events = recordSpriteDraws(renderer);
+        renderer.renderWorld(createNoopCtx(), state, TEST_RENDER_SETTINGS, 1);
+
+        const body = events.find((e) => e.sprite === bodySprite);
+        const gun = events.find((e) => e.sprite === gunSprite);
+        expect(body, `${defId} (${label}): body drawn`).toBeDefined();
+        expect(gun, `${defId} (${label}): gun drawn`).toBeDefined();
+        if (expectBehind) {
+          expect(gun!.order, `${defId} (${label}): gun draws behind body`).toBeLessThan(body!.order);
+        } else {
+          expect(gun!.order, `${defId} (${label}): gun draws in front of body`).toBeGreaterThan(body!.order);
+        }
+      }
+    }
   });
 });
 

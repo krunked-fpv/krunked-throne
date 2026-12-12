@@ -1,5 +1,6 @@
 import {
   DEFAULT_AMBIENCE_VOLUME,
+  DEFAULT_MUSIC_MODE,
   DEFAULT_MUSIC_VOLUME,
   DEFAULT_SFX_VOLUME,
   DEFAULT_TARGET_FPS,
@@ -30,6 +31,7 @@ export const LEGACY_SAVE_STORAGE_KEY = 'nt_cleanroom_save_v1';
 export const SAVE_SCHEMA_VERSION = 1;
 export {
   DEFAULT_AMBIENCE_VOLUME,
+  DEFAULT_MUSIC_MODE,
   DEFAULT_MUSIC_VOLUME,
   DEFAULT_SFX_VOLUME,
   DEFAULT_TARGET_FPS,
@@ -39,6 +41,8 @@ export {
 export const LEGACY_DEFAULT_MUSIC_VOLUME = 0.65;
 /** The 10% music default that shipped with the old soundtrack. Untouched saves migrate to 35%. */
 export const PREVIOUS_DEFAULT_MUSIC_VOLUME = 0.1;
+/** Previous Built-In musicMode default before atmospheric wasteland ambience became the out-of-the-box default. */
+export const LEGACY_DEFAULT_MUSIC_MODE: MusicMode = 'full';
 export const LEGACY_DEFAULT_WIDESCREEN = false;
 export const LEGACY_DEFAULT_TARGET_FPS: TargetFps = 120;
 
@@ -250,6 +254,7 @@ export function createDefaultSaveData(): SaveData {
     version: SAVE_SCHEMA_VERSION,
     musicVolumeDefaultMigrated: true,
     musicVolume35Migrated: true,
+    builtinAmbienceDefaultMigrated: true,
     renderDefaults16x9UncappedMigrated: true,
     selectedMutant: 'fish',
     selectedSkins: {},
@@ -267,7 +272,7 @@ export function createDefaultSaveData(): SaveData {
       musicVolume: DEFAULT_MUSIC_VOLUME,
       ambienceVolume: DEFAULT_AMBIENCE_VOLUME,
       muted: false,
-      musicMode: 'full',
+      musicMode: DEFAULT_MUSIC_MODE,
     },
     render: {
       widescreen: DEFAULT_WIDESCREEN,
@@ -443,10 +448,32 @@ export function validateSaveData(raw: unknown): SaveData {
     !musicVolume35Migrated && audioRaw.musicVolume === PREVIOUS_DEFAULT_MUSIC_VOLUME;
   const musicVolume = onLegacyDefault || onPreviousDefault ? def.audio.musicVolume : rawMusicVolume;
 
+  const builtinAmbienceDefaultMigrated = obj.builtinAmbienceDefaultMigrated === true;
+  const validMusicMode: MusicMode | null = isMusicMode(audioRaw.musicMode)
+    ? audioRaw.musicMode
+    : null;
+  const rawMusicMode: MusicMode = validMusicMode ?? def.audio.musicMode;
+  // One-time migration: pre-migration saves sitting on the untouched 'full' default upgrade to
+  // 'ambience' (wasteland ambience out of the box), while preserving explicit 'off' / 'ambience'
+  // and any post-migration toggle back to 'full'.
+  const onLegacyMusicModeDefault =
+    !builtinAmbienceDefaultMigrated && validMusicMode === LEGACY_DEFAULT_MUSIC_MODE;
+  const musicMode: MusicMode = onLegacyMusicModeDefault ? def.audio.musicMode : rawMusicMode;
+  const musicModeExplicit =
+    obj.musicModeExplicit === true ||
+    (!builtinAmbienceDefaultMigrated &&
+      validMusicMode !== null &&
+      validMusicMode !== LEGACY_DEFAULT_MUSIC_MODE) ||
+    (builtinAmbienceDefaultMigrated &&
+      validMusicMode !== null &&
+      validMusicMode !== DEFAULT_MUSIC_MODE);
+
   return {
     version: SAVE_SCHEMA_VERSION,
     musicVolumeDefaultMigrated: true,
     musicVolume35Migrated: true,
+    builtinAmbienceDefaultMigrated: true,
+    ...(musicModeExplicit ? { musicModeExplicit: true } : {}),
     renderDefaults16x9UncappedMigrated: true,
     selectedMutant: isMutantId(obj.selectedMutant) ? obj.selectedMutant : def.selectedMutant,
     selectedSkins,
@@ -464,8 +491,7 @@ export function validateSaveData(raw: unknown): SaveData {
       musicVolume,
       ambienceVolume: clamp01(audioRaw.ambienceVolume, def.audio.ambienceVolume),
       muted: boolVal(audioRaw.muted, def.audio.muted),
-      // Saves written before MUSIC MODE existed (or with garbage in the field) migrate to FULL OST.
-      musicMode: isMusicMode(audioRaw.musicMode) ? audioRaw.musicMode : def.audio.musicMode,
+      musicMode,
     },
     render: {
       widescreen,
@@ -585,7 +611,10 @@ export class SaveManager {
         (parsedObj.musicVolumeDefaultMigrated !== true &&
           parsedAudio?.musicVolume === LEGACY_DEFAULT_MUSIC_VOLUME) ||
         (parsedObj.musicVolume35Migrated !== true &&
-          parsedAudio?.musicVolume === PREVIOUS_DEFAULT_MUSIC_VOLUME);
+          parsedAudio?.musicVolume === PREVIOUS_DEFAULT_MUSIC_VOLUME) ||
+        (parsedObj.builtinAmbienceDefaultMigrated !== true &&
+          (parsedAudio?.musicMode === LEGACY_DEFAULT_MUSIC_MODE ||
+            parsedAudio?.musicMode === undefined));
       const shouldPersistRenderMigration =
         parsedObj.renderDefaults16x9UncappedMigrated !== true &&
         (parsedRender?.widescreen === LEGACY_DEFAULT_WIDESCREEN ||
@@ -752,15 +781,36 @@ export class SaveManager {
   }
 
   updateAudio(partial: Partial<AudioSettings>): AudioSettings {
+    const nextMusicMode = isMusicMode(partial.musicMode)
+      ? partial.musicMode
+      : this.data.audio.musicMode;
+    if (isMusicMode(partial.musicMode)) {
+      this.data.musicModeExplicit = true;
+      this.data.builtinAmbienceDefaultMigrated = true;
+    }
     this.data.audio = {
       masterVolume: clamp01(partial.masterVolume ?? this.data.audio.masterVolume, this.data.audio.masterVolume),
       sfxVolume: clamp01(partial.sfxVolume ?? this.data.audio.sfxVolume, this.data.audio.sfxVolume),
       musicVolume: clamp01(partial.musicVolume ?? this.data.audio.musicVolume, this.data.audio.musicVolume),
       ambienceVolume: clamp01(partial.ambienceVolume ?? this.data.audio.ambienceVolume, this.data.audio.ambienceVolume),
       muted: partial.muted !== undefined ? Boolean(partial.muted) : this.data.audio.muted,
-      musicMode: isMusicMode(partial.musicMode) ? partial.musicMode : this.data.audio.musicMode,
+      musicMode: nextMusicMode,
     };
     this.save();
+    return this.data.audio;
+  }
+
+  /**
+   * Adjusts runtime default musicMode for the active asset source (Built-In vs Steam / public/music/)
+   * without marking an explicit user override or clobbering user preferences.
+   */
+  setAutoMusicMode(mode: MusicMode): AudioSettings {
+    if (!this.data.musicModeExplicit && isMusicMode(mode)) {
+      this.data.audio = {
+        ...this.data.audio,
+        musicMode: mode,
+      };
+    }
     return this.data.audio;
   }
 

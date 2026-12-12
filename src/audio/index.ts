@@ -21,9 +21,11 @@ export {
   MUSIC_BUS_TRIM,
   MASTER_CEILING,
   buildMasterSafetyCurve,
+  resolveBuiltinMusicSlot,
   type AssetSourceOptions,
   type AudioEngineOptions,
   type AudioStats,
+  type BuiltinMusicSlotId,
   type SpatialResult,
 } from './engine';
 

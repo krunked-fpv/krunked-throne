@@ -96,6 +96,150 @@ const BUILTIN_RASTER_MANIFEST_URL = './art/builtin-raster-manifest.json';
 const BUILTIN_RASTER_BASE_URL = './art';
 const BUILTIN_RASTER_GROUP = 'builtin-raster';
 
+const BUILTIN_MUSIC_MANIFEST_URL = './music/manifest.json';
+const CLEANROOM_MUSIC_BASENAME_RE = /^kt-[a-z0-9-]+\.ogg$/i;
+
+export const BUILTIN_MUSIC_SLOTS = [
+  'campfire',
+  'desert',
+  'sewers',
+  'scrapyard',
+  'caves',
+  'frozen',
+  'labs',
+  'palace',
+  'boss1',
+  'boss2',
+  'boss3',
+  'boss4',
+  'boss4b',
+  'boss5',
+  'boss_dead',
+  'game_over',
+] as const;
+
+export type BuiltinMusicSlot = (typeof BUILTIN_MUSIC_SLOTS)[number];
+
+export interface BuiltinMusicManifest {
+  version: number;
+  tracks: Partial<Record<BuiltinMusicSlot, string>>;
+}
+
+const BUILTIN_MUSIC_SLOT_SET = new Set<string>(BUILTIN_MUSIC_SLOTS);
+
+export const BUILTIN_MUSIC_SLOT_KEYS: Readonly<Record<BuiltinMusicSlot, readonly string[]>> = {
+  campfire: ['musThemeA', 'mus/ThemeA', 'mus/ThemeB', 'musThemeB', 'musCredits', 'mus/Credits'],
+  desert: ['mus/1', 'mus1', 'mus/1b', 'mus1b', 'mus/101', 'mus101'],
+  sewers: ['mus/2', 'mus2', 'mus/102', 'mus102'],
+  scrapyard: ['mus/3', 'mus3', 'mus/3b', 'mus3b', 'mus/103', 'mus103', 'mus/107', 'mus107'],
+  caves: ['mus/4', 'mus4', 'mus/100', 'mus100', 'mus/100b', 'mus100b', 'mus/104', 'mus104'],
+  frozen: ['mus/5', 'mus5', 'mus/5b', 'mus5b', 'mus/105', 'mus105'],
+  labs: ['mus/6', 'mus6'],
+  palace: ['mus/7', 'mus7', 'mus/7b', 'mus7b', 'mus/106', 'mus106', 'mus/106b', 'mus106b'],
+  boss1: ['mus/Boss1', 'musBoss1'],
+  boss2: ['mus/Boss2', 'musBoss2'],
+  boss3: ['mus/Boss3', 'musBoss3', 'mus/Boss6', 'musBoss6', 'mus/Boss6B', 'musBoss6B'],
+  boss4: ['mus/Boss4A', 'mus/Boss4', 'musBoss4A', 'musBoss4', 'mus/Boss7', 'musBoss7'],
+  boss4b: ['mus/Boss4B', 'musBoss4B'],
+  boss5: ['mus/Boss5', 'musBoss5', 'mus/Boss8', 'musBoss8'],
+  boss_dead: ['mus/BossDead', 'musBossDead', 'mus/Boss4Silence', 'musBoss4Silence'],
+  game_over: ['musGameOver', 'mus/GameOver', 'musDead'],
+};
+
+function normalizeBuiltinMusicTrackPath(rawFile: unknown): string | null {
+  if (typeof rawFile !== 'string') return null;
+  const trimmed = rawFile.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  const basename = trimmed.startsWith('music/') ? trimmed.slice('music/'.length) : trimmed;
+  if (!CLEANROOM_MUSIC_BASENAME_RE.test(basename)) {
+    return null;
+  }
+  return `music/${basename}`;
+}
+
+/**
+ * Returns true when a manifest declares at least one file-backed music track
+ * (either from a Steam custom pack or clean-room `public/music/manifest.json`).
+ */
+export function hasManifestMusicTracks(manifest?: AssetManifest): boolean {
+  if (!manifest?.music) return false;
+  for (const val of Object.values(manifest.music)) {
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Applies a parsed clean-room `public/music/manifest.json` overlay onto a Built-In fallback bundle,
+ * mapping logical slots to canonical `manifest.music` keys and wiring `./music/kt-*.ogg` URL resolution.
+ */
+export function applyBuiltinMusicManifest(
+  bundle: AssetBundle,
+  overlay: BuiltinMusicManifest,
+): number {
+  if (
+    !overlay ||
+    overlay.version !== 1 ||
+    !overlay.tracks ||
+    typeof overlay.tracks !== 'object' ||
+    Array.isArray(overlay.tracks)
+  ) {
+    return 0;
+  }
+
+  let appliedSlots = 0;
+  for (const [slot, rawFile] of Object.entries(overlay.tracks)) {
+    if (!BUILTIN_MUSIC_SLOT_SET.has(slot)) continue;
+    const relPath = normalizeBuiltinMusicTrackPath(rawFile);
+    if (!relPath) continue;
+
+    const typedSlot = slot as BuiltinMusicSlot;
+    bundle.manifest.music[typedSlot] = relPath;
+    for (const key of BUILTIN_MUSIC_SLOT_KEYS[typedSlot]) {
+      bundle.manifest.music[key] = relPath;
+    }
+    appliedSlots += 1;
+  }
+
+  if (appliedSlots > 0) {
+    const prevGetAudioUrl = bundle.getAudioUrl;
+    bundle.getAudioUrl = (relPath: string) => {
+      if (!relPath) return '';
+      const clean = relPath.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+      if (clean.startsWith('music/') && CLEANROOM_MUSIC_BASENAME_RE.test(clean.slice('music/'.length))) {
+        return `./${clean}`;
+      }
+      return prevGetAudioUrl(relPath);
+    };
+  }
+
+  return appliedSlots;
+}
+
+/**
+ * Optional non-blocking clean-room soundtrack overlay for Built-In mode (`public/music/manifest.json`).
+ * Fails soft with zero console/404 noise when `tracks` is empty or unavailable.
+ */
+export async function overlayBuiltinMusicManifest(bundle: AssetBundle): Promise<AssetBundle> {
+  if (typeof fetch !== 'function' || bundle.sourceMode !== 'fallback') {
+    return bundle;
+  }
+
+  try {
+    const res = await fetch(BUILTIN_MUSIC_MANIFEST_URL, { cache: 'no-cache' });
+    if (!res.ok) {
+      return bundle;
+    }
+    const overlay = (await res.json()) as BuiltinMusicManifest;
+    applyBuiltinMusicManifest(bundle, overlay);
+  } catch {
+    // Gracefully keep pure ambience/procedural fallback when no drop-in soundtrack is present
+  }
+
+  return bundle;
+}
+
 interface BuiltinRasterTextureEntry {
   pageIndex: number;
   groupName?: string;
@@ -264,8 +408,13 @@ export async function overlayBuiltinRasterAtlas(bundle: AssetBundle): Promise<As
   return bundle;
 }
 
+async function applyBuiltinOverlays(bundle: AssetBundle): Promise<AssetBundle> {
+  await Promise.all([overlayBuiltinRasterAtlas(bundle), overlayBuiltinMusicManifest(bundle)]);
+  return bundle;
+}
+
 async function createFallbackBundleWithOriginAsync(): Promise<AssetBundle> {
-  return overlayBuiltinRasterAtlas(createFallbackBundleWithOrigin());
+  return applyBuiltinOverlays(createFallbackBundleWithOrigin());
 }
 
 /**
@@ -334,7 +483,7 @@ export async function loadAssets(
 
     const origin: AssetBundleOrigin = manifest.sourceMode === 'steam' ? 'steam-server' : 'fallback';
     const bundle = createBundleFromManifest(manifest, textures, cleanBase, origin);
-    return origin === 'fallback' ? overlayBuiltinRasterAtlas(bundle) : bundle;
+    return origin === 'fallback' ? applyBuiltinOverlays(bundle) : bundle;
   } catch {
     return createFallbackBundleWithOriginAsync();
   }

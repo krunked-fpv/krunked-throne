@@ -12,16 +12,18 @@
 
 import {
   DEFAULT_AMBIENCE_VOLUME,
+  DEFAULT_MUSIC_MODE,
   DEFAULT_MUSIC_VOLUME,
   DEFAULT_SFX_VOLUME,
   type AmmoType,
   type AssetManifest,
   type AudioSettings,
+  type MusicMode,
   type SimEvent,
 } from '@/contracts';
 import { playSynthSound } from './synth-fallback';
 import { SFX_RATE_JITTER_MAX } from './synth-sfx';
-import { SynthMusicSequencer } from './synth-music';
+import { SynthMusicSequencer, resolveSynthMusicTheme } from './synth-music';
 import {
   MusicRouteContext,
   resolveCandidateKey,
@@ -37,13 +39,55 @@ type ExtendedAudioSimEvent =
   | { type: 'melee_deflect'; x: number; y: number; angle: number }
   | { type: 'ammo_empty'; x: number; y: number; ammoType: AmmoType };
 
+export type BuiltinMusicSlotId =
+  | 'campfire'
+  | 'desert'
+  | 'sewers'
+  | 'scrapyard'
+  | 'caves'
+  | 'frozen'
+  | 'labs'
+  | 'palace'
+  | 'boss1'
+  | 'boss2'
+  | 'boss3'
+  | 'boss4'
+  | 'boss4b'
+  | 'boss5'
+  | 'boss_dead'
+  | 'game_over';
+
+/**
+ * Resolves a canonical music track key (e.g. 'mus/1', 'mus/Boss4B', 'musThemeA')
+ * to its logical clean-room `public/music/manifest.json` slot.
+ */
+export function resolveBuiltinMusicSlot(trackKey: string): BuiltinMusicSlotId {
+  const norm = trackKey
+    .toLowerCase()
+    .replace(/^mus[/_-]?/, '')
+    .replace(/\.ogg$/, '')
+    .trim();
+  if (norm.startsWith('boss4b')) return 'boss4b';
+  return resolveSynthMusicTheme(trackKey);
+}
+
+function manifestHasRealMusic(manifest?: AssetManifest): boolean {
+  if (!manifest?.music) return false;
+  for (const val of Object.values(manifest.music)) {
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   masterVolume: 0.8,
   sfxVolume: DEFAULT_SFX_VOLUME,
   musicVolume: DEFAULT_MUSIC_VOLUME,
   ambienceVolume: DEFAULT_AMBIENCE_VOLUME,
   muted: false,
-  musicMode: 'full',
+  musicMode: DEFAULT_MUSIC_MODE,
 };
 
 /**
@@ -228,9 +272,11 @@ export class AudioEngine {
   private duckAmount = 0;
   private duckUntilSec = 0;
 
-  // Buffer cache
+  // Buffer cache (keyed by logical track key and deduplicated by resolved URL)
   private bufferCache = new Map<string, AudioBuffer>();
+  private bufferByUrlCache = new Map<string, AudioBuffer>();
   private pendingLoads = new Map<string, Promise<AudioBuffer | null>>();
+  private pendingUrlLoads = new Map<string, Promise<AudioBuffer | null>>();
 
   // Web Audio handles
   private webAudio: WebAudioNodes | null = null;
@@ -244,7 +290,15 @@ export class AudioEngine {
     this.baseUrl = (options.baseUrl ?? '/nt-assets').replace(/\/+$/, '');
     this.manifest = options.manifest;
     this.resolveAudioUrl = options.resolveAudioUrl;
-    this.settings = { ...DEFAULT_AUDIO_SETTINGS, ...options.settings };
+    const autoMusicMode: MusicMode =
+      options.manifest?.sourceMode === 'steam' || manifestHasRealMusic(options.manifest)
+        ? 'full'
+        : DEFAULT_AUDIO_SETTINGS.musicMode;
+    this.settings = {
+      ...DEFAULT_AUDIO_SETTINGS,
+      musicMode: autoMusicMode,
+      ...options.settings,
+    };
 
     this.maxGlobalVoices = options.maxGlobalVoices ?? MAX_GLOBAL_VOICES;
     this.maxSoundVoices = options.maxSoundVoices ?? MAX_SOUND_VOICES;
@@ -361,8 +415,43 @@ export class AudioEngine {
     }
   }
 
-  private isFallbackMode(): boolean {
-    return !this.manifest || this.manifest.sourceMode === 'fallback';
+  private resolveMusicTrackPath(trackKey: string): string | null {
+    const music = this.manifest?.music;
+    if (!music) return null;
+    const direct = music[trackKey];
+    if (typeof direct === 'string' && direct.trim().length > 0) {
+      return direct.trim();
+    }
+    const candidate = resolveCandidateKey([trackKey], music);
+    if (candidate && typeof music[candidate] === 'string' && music[candidate]!.trim().length > 0) {
+      return music[candidate]!.trim();
+    }
+    const slot = resolveBuiltinMusicSlot(trackKey);
+    const slotPath = music[slot];
+    if (typeof slotPath === 'string' && slotPath.trim().length > 0) {
+      return slotPath.trim();
+    }
+    return null;
+  }
+
+  private resolveAmbienceTrackPath(trackKey: string): string | null {
+    const ambience = this.manifest?.ambience;
+    if (!ambience) return null;
+    const direct = ambience[trackKey];
+    if (typeof direct === 'string' && direct.trim().length > 0) {
+      return direct.trim();
+    }
+    const candidate = resolveCandidateKey([trackKey], ambience);
+    if (candidate && typeof ambience[candidate] === 'string' && ambience[candidate]!.trim().length > 0) {
+      return ambience[candidate]!.trim();
+    }
+    return null;
+  }
+
+  private hasFileBackedTrack(kind: 'music' | 'ambience', trackKey: string): boolean {
+    return kind === 'music'
+      ? Boolean(this.resolveMusicTrackPath(trackKey))
+      : Boolean(this.resolveAmbienceTrackPath(trackKey));
   }
 
   private isWebAudioRunning(): boolean {
@@ -386,7 +475,9 @@ export class AudioEngine {
 
     // Clear decoded buffer caches from previous asset source
     this.bufferCache.clear();
+    this.bufferByUrlCache.clear();
     this.pendingLoads.clear();
+    this.pendingUrlLoads.clear();
 
     // Stop active buffer playback and synth sequencer cleanly
     this.stopBufferMusic(0.15);
@@ -431,20 +522,22 @@ export class AudioEngine {
     this.unlocked = this.webAudio.ctx.state === 'running';
 
     if (this.unlocked) {
-      if (this.isFallbackMode() && this.synthSequencer) {
-        if (this.currentMusic && !this.synthSequencer.isPlayingMusic()) {
+      if (this.currentMusic) {
+        if (this.hasFileBackedTrack('music', this.currentMusic)) {
+          if (this.isMusicEnabled() && !this.musicSource) {
+            this.ensureTrackStarted(this.currentMusic, 'music', 0.35);
+          }
+        } else if (this.synthSequencer && !this.synthSequencer.isPlayingMusic()) {
           this.startSynthMusic(this.currentMusic, 0.35);
         }
-        if (this.currentAmbience && !this.synthSequencer.isPlayingAmbience()) {
+      }
+      if (this.currentAmbience) {
+        if (this.hasFileBackedTrack('ambience', this.currentAmbience)) {
+          if (this.isAmbienceEnabled() && !this.ambienceSource) {
+            this.ensureTrackStarted(this.currentAmbience, 'ambience', 0.5);
+          }
+        } else if (this.synthSequencer && !this.synthSequencer.isPlayingAmbience()) {
           this.startSynthAmbience(this.currentAmbience, 0.5);
-        }
-      } else {
-        // Steam mode: kick off any music/ambience queued before first gesture
-        if (this.currentMusic && !this.musicSource) {
-          this.ensureTrackStarted(this.currentMusic, 'music', 0.35);
-        }
-        if (this.currentAmbience && !this.ambienceSource) {
-          this.ensureTrackStarted(this.currentAmbience, 'ambience', 0.5);
         }
       }
     }
@@ -473,7 +566,7 @@ export class AudioEngine {
   public applySettings(settings: Partial<AudioSettings>): void {
     const prevMode = this.settings.musicMode;
     Object.assign(this.settings, settings);
-    if (this.settings.musicMode !== prevMode) this.syncSynthToMusicMode();
+    if (this.settings.musicMode !== prevMode) this.syncPlaybackToMusicMode();
 
     if (!this.webAudio) return;
     const { ctx, masterGain, sfxGain, musicGain, ambienceGain } = this.webAudio;
@@ -506,18 +599,33 @@ export class AudioEngine {
   }
 
   /**
-   * MUSIC MODE gates the bus gains for both sources (so it works for Steam `.ogg` too); the procedural
-   * sequencer is additionally halted so a muted soundtrack costs no CPU.
+   * MUSIC MODE gates the bus gains and active playback across Steam `.ogg`, clean-room
+   * `public/music/kt-*.ogg`, and the procedural sequencer so muted tracks cost zero CPU.
    */
-  private syncSynthToMusicMode(): void {
+  private syncPlaybackToMusicMode(): void {
     const seq = this.synthSequencer;
-    if (!seq) return;
-    if (!this.isMusicEnabled()) seq.stopMusic(0.3);
-    if (!this.isAmbienceEnabled()) seq.stopAmbience(0.3);
-    if (!this.isFallbackMode() || !this.isWebAudioRunning()) return;
-    if (this.currentMusic && !seq.isPlayingMusic()) this.startSynthMusic(this.currentMusic, 0.5);
-    if (this.currentAmbience && !seq.isPlayingAmbience()) {
-      this.startSynthAmbience(this.currentAmbience, 0.5);
+    if (!this.isMusicEnabled()) {
+      this.stopBufferMusic(0.3);
+      seq?.stopMusic(0.3);
+    }
+    if (!this.isAmbienceEnabled()) {
+      this.stopBufferAmbience(0.3);
+      seq?.stopAmbience(0.3);
+    }
+    if (!this.isWebAudioRunning()) return;
+    if (this.isMusicEnabled() && this.currentMusic) {
+      if (this.hasFileBackedTrack('music', this.currentMusic)) {
+        if (!this.musicSource) this.ensureTrackStarted(this.currentMusic, 'music', 0.5);
+      } else if (seq && !seq.isPlayingMusic()) {
+        this.startSynthMusic(this.currentMusic, 0.5);
+      }
+    }
+    if (this.isAmbienceEnabled() && this.currentAmbience) {
+      if (this.hasFileBackedTrack('ambience', this.currentAmbience)) {
+        if (!this.ambienceSource) this.ensureTrackStarted(this.currentAmbience, 'ambience', 0.5);
+      } else if (seq && !seq.isPlayingAmbience()) {
+        this.startSynthAmbience(this.currentAmbience, 0.5);
+      }
     }
   }
 
@@ -687,27 +795,51 @@ export class AudioEngine {
       return null;
     }
 
-    if (this.manifest?.sourceMode === 'fallback') {
-      return null;
-    }
-
-    const relativePath =
-      this.manifest?.sounds?.[resolvedKey]?.path ??
-      this.manifest?.music?.[resolvedKey] ??
-      this.manifest?.ambience?.[resolvedKey] ??
-      this.manifest?.looseSounds?.[resolvedKey];
+    const isFallbackManifest = this.manifest?.sourceMode === 'fallback';
+    const relativePath = isFallbackManifest
+      ? (this.resolveMusicTrackPath(key) ?? this.resolveAmbienceTrackPath(key))
+      : (this.manifest?.sounds?.[resolvedKey]?.path ??
+          this.manifest?.music?.[resolvedKey] ??
+          this.manifest?.ambience?.[resolvedKey] ??
+          this.manifest?.looseSounds?.[resolvedKey] ??
+          this.resolveMusicTrackPath(key) ??
+          this.resolveAmbienceTrackPath(key));
 
     if (this.manifest && !relativePath) {
       return null;
     }
 
-    const cleanPath = (relativePath ?? `audio/${resolvedKey}.ogg`).replace(/^\/+/, '');
+    const cleanPath = (relativePath ?? `audio/${resolvedKey}.ogg`).replace(/^\.\//, '').replace(/^\/+/, '');
     const url = this.resolveAudioUrl
       ? this.resolveAudioUrl(cleanPath)
-      : `${this.baseUrl}/${cleanPath}`;
+      : isFallbackManifest
+        ? `./${cleanPath}`
+        : `${this.baseUrl}/${cleanPath}`;
 
     if (!url) {
       return null;
+    }
+
+    const cachedByUrl = this.bufferByUrlCache.get(url);
+    if (cachedByUrl) {
+      this.bufferCache.set(resolvedKey, cachedByUrl);
+      if (resolvedKey !== key) {
+        this.bufferCache.set(key, cachedByUrl);
+      }
+      return cachedByUrl;
+    }
+
+    const pendingByUrl = this.pendingUrlLoads.get(url);
+    if (pendingByUrl) {
+      const shared = pendingByUrl.then((buf) => {
+        if (buf) {
+          this.bufferCache.set(resolvedKey, buf);
+          if (resolvedKey !== key) this.bufferCache.set(key, buf);
+        }
+        return buf;
+      });
+      this.pendingLoads.set(resolvedKey, shared);
+      return shared;
     }
 
     const generation = this.assetGeneration;
@@ -720,6 +852,7 @@ export class AudioEngine {
         if (!this.webAudio || generation !== this.assetGeneration) return null;
         const audioBuffer = await this.webAudio.ctx.decodeAudioData(arrayBuffer);
         if (generation !== this.assetGeneration) return null;
+        this.bufferByUrlCache.set(url, audioBuffer);
         this.bufferCache.set(resolvedKey, audioBuffer);
         if (resolvedKey !== key) {
           this.bufferCache.set(key, audioBuffer);
@@ -730,11 +863,13 @@ export class AudioEngine {
       } finally {
         if (generation === this.assetGeneration) {
           this.pendingLoads.delete(resolvedKey);
+          this.pendingUrlLoads.delete(url);
         }
       }
     })();
 
     this.pendingLoads.set(resolvedKey, loadPromise);
+    this.pendingUrlLoads.set(url, loadPromise);
     return loadPromise;
   }
 
@@ -1099,6 +1234,7 @@ export class AudioEngine {
     crossfadeSec: number
   ): void {
     if (!this.webAudio) return;
+    if (kind === 'music' ? !this.isMusicEnabled() : !this.isAmbienceEnabled()) return;
     const hasActiveSource = kind === 'music' ? Boolean(this.musicSource) : Boolean(this.ambienceSource);
     if (hasActiveSource) return;
 
@@ -1113,14 +1249,15 @@ export class AudioEngine {
       return;
     }
 
-    if (this.manifest?.sourceMode === 'steam') {
+    if (this.hasFileBackedTrack(kind, trackKey)) {
       const generation = this.assetGeneration;
       void this.loadSound(trackKey).then((buf) => {
         if (!this.webAudio || generation !== this.assetGeneration) return;
         const stillCurrent =
           kind === 'music' ? this.currentMusic === trackKey : this.currentAmbience === trackKey;
         const stillUnstarted = kind === 'music' ? !this.musicSource : !this.ambienceSource;
-        if (!stillCurrent) return;
+        const stillEnabled = kind === 'music' ? this.isMusicEnabled() : this.isAmbienceEnabled();
+        if (!stillCurrent || !stillEnabled) return;
         if (buf) {
           if (stillUnstarted) {
             if (kind === 'music') {
@@ -1143,16 +1280,19 @@ export class AudioEngine {
 
   /**
    * Plays background music with smooth crossfade.
-   * Uses procedural SynthMusicSequencer in fallback mode, or streams decoded Steam OGG buffers.
+   * Uses real decoded `.ogg` buffers whenever a Steam pack or clean-room `public/music/` slot is present,
+   * and falls back gracefully per slot to the procedural synth sequencer or pure ambience.
    */
   public playMusic(trackKey: string, crossfadeSec: number = 0.8): void {
+    const hasFile = this.hasFileBackedTrack('music', trackKey);
+
     if (this.currentMusic === trackKey) {
-      if (this.isFallbackMode()) {
-        if (this.isWebAudioRunning() && this.synthSequencer && !this.synthSequencer.isPlayingMusic()) {
-          this.startSynthMusic(trackKey, crossfadeSec);
+      if (hasFile) {
+        if (this.isWebAudioRunning() && this.isMusicEnabled() && !this.musicSource) {
+          this.ensureTrackStarted(trackKey, 'music', crossfadeSec);
         }
-      } else if (this.isWebAudioRunning() && !this.musicSource) {
-        this.ensureTrackStarted(trackKey, 'music', crossfadeSec);
+      } else if (this.isWebAudioRunning() && this.synthSequencer && !this.synthSequencer.isPlayingMusic()) {
+        this.startSynthMusic(trackKey, crossfadeSec);
       }
       return;
     }
@@ -1166,19 +1306,22 @@ export class AudioEngine {
 
     const buffer = this.bufferCache.get(trackKey);
 
-    // Fallback mode (or missing buffer in fallback mode): play original procedural synth music
-    if (this.isFallbackMode() && !buffer) {
+    // No real audio file for this slot: fall back cleanly per slot to synth theme (when FULL OST) or ambience
+    if (!hasFile && !buffer) {
       if (this.isWebAudioRunning() && this.synthSequencer) {
         this.startSynthMusic(trackKey, crossfadeSec);
       }
       return;
     }
 
-    // Steam mode: ensure procedural synth music is stopped cleanly and start/load buffer
+    // Real file-backed music (Steam or clean-room public/music/kt-*.ogg): stop synth and start/load buffer
     this.synthSequencer?.stopMusic(Math.min(0.25, crossfadeSec));
+    if (!this.isMusicEnabled()) {
+      return;
+    }
     if (!this.isWebAudioRunning()) {
       // Queue async decode now; unlock() will start playback once AudioContext runs
-      if (!buffer && this.manifest?.sourceMode === 'steam') {
+      if (!buffer && hasFile) {
         void this.loadSound(trackKey);
       }
       return;
@@ -1188,16 +1331,18 @@ export class AudioEngine {
 
   /**
    * Plays environmental ambience with smooth crossfade.
-   * Uses procedural SynthMusicSequencer ambience in fallback mode, or decoded Steam OGG buffers.
+   * Uses procedural SynthMusicSequencer ambience in Built-In mode, or decoded Steam OGG buffers.
    */
   public playAmbience(trackKey: string, crossfadeSec: number = 1.0): void {
+    const hasFile = this.hasFileBackedTrack('ambience', trackKey);
+
     if (this.currentAmbience === trackKey) {
-      if (this.isFallbackMode()) {
-        if (this.isWebAudioRunning() && this.synthSequencer && !this.synthSequencer.isPlayingAmbience()) {
-          this.startSynthAmbience(trackKey, crossfadeSec);
+      if (hasFile) {
+        if (this.isWebAudioRunning() && this.isAmbienceEnabled() && !this.ambienceSource) {
+          this.ensureTrackStarted(trackKey, 'ambience', crossfadeSec);
         }
-      } else if (this.isWebAudioRunning() && !this.ambienceSource) {
-        this.ensureTrackStarted(trackKey, 'ambience', crossfadeSec);
+      } else if (this.isWebAudioRunning() && this.synthSequencer && !this.synthSequencer.isPlayingAmbience()) {
+        this.startSynthAmbience(trackKey, crossfadeSec);
       }
       return;
     }
@@ -1210,7 +1355,7 @@ export class AudioEngine {
 
     const buffer = this.bufferCache.get(trackKey);
 
-    if (this.isFallbackMode() && !buffer) {
+    if (!hasFile && !buffer) {
       if (this.isWebAudioRunning() && this.synthSequencer) {
         this.startSynthAmbience(trackKey, crossfadeSec);
       }
@@ -1218,8 +1363,11 @@ export class AudioEngine {
     }
 
     this.synthSequencer?.stopAmbience(Math.min(0.3, crossfadeSec));
+    if (!this.isAmbienceEnabled()) {
+      return;
+    }
     if (!this.isWebAudioRunning()) {
-      if (!buffer && this.manifest?.sourceMode === 'steam') {
+      if (!buffer && hasFile) {
         void this.loadSound(trackKey);
       }
       return;
@@ -1372,10 +1520,12 @@ export class AudioEngine {
           // and sleeping bosses (3-3 / 7-3) never double-fetch an un-routed area track.
           if (handleMusic && !hasAreaChange) {
             if (event.track) {
-              this.playMusic(event.track);
+              const resolvedMusic = resolveCandidateKey([event.track], this.manifest?.music) ?? event.track;
+              this.playMusic(resolvedMusic);
             }
             if (event.ambience) {
-              this.playAmbience(event.ambience);
+              const resolvedAmb = resolveCandidateKey([event.ambience], this.manifest?.ambience) ?? event.ambience;
+              this.playAmbience(resolvedAmb);
             }
           }
           break;

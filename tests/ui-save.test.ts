@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_MUSIC_MODE,
   DEFAULT_MUSIC_VOLUME,
   DEFAULT_TARGET_FPS,
   DEFAULT_WIDESCREEN,
@@ -22,6 +23,7 @@ import { InputManager, clientToLogicalCanvas, type MenuInputSnapshot } from '@/i
 import {
   ALL_MUTANT_IDS,
   DEFAULT_UI_DATA_PROVIDER,
+  LEGACY_DEFAULT_MUSIC_MODE,
   LEGACY_DEFAULT_MUSIC_VOLUME,
   LEGACY_DEFAULT_TARGET_FPS,
   LEGACY_DEFAULT_WIDESCREEN,
@@ -631,6 +633,88 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
     // Saves already carrying the new flag are never touched again, and missing volumes fall back to 35%.
     expect(validateSaveData({ musicVolume35Migrated: true, audio: { musicVolume: 0.1 } }).audio.musicVolume).toBe(0.1);
     expect(validateSaveData({ audio: {} }).audio.musicVolume).toBe(0.35);
+  });
+
+  it('defaults Built-In musicMode to ambience, migrates untouched full saves once, and preserves off and post-migration full toggles', () => {
+    expect(DEFAULT_MUSIC_MODE).toBe('ambience');
+    expect(LEGACY_DEFAULT_MUSIC_MODE).toBe('full');
+    expect(createDefaultSaveData().audio.musicMode).toBe('ambience');
+    expect(createDefaultSaveData().builtinAmbienceDefaultMigrated).toBe(true);
+    expect(DEFAULT_AUDIO_SETTINGS.musicMode).toBe('ambience');
+    expect(new AudioEngine().settings.musicMode).toBe('ambience');
+
+    // 1. Pre-migration save still on untouched legacy 'full' default upgrades once to 'ambience' and persists flag
+    const legacyFullStorage = new MockStorage();
+    legacyFullStorage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        musicVolumeDefaultMigrated: true,
+        musicVolume35Migrated: true,
+        renderDefaults16x9UncappedMigrated: true,
+        audio: {
+          masterVolume: 0.8,
+          sfxVolume: 0.9,
+          musicVolume: 0.35,
+          ambienceVolume: 0.5,
+          muted: false,
+          musicMode: 'full',
+        },
+      }),
+    );
+    const smMigrated = new SaveManager(legacyFullStorage);
+    expect(smMigrated.getData().audio.musicMode).toBe('ambience');
+    expect(smMigrated.getData().builtinAmbienceDefaultMigrated).toBe(true);
+    expect(smMigrated.getData().musicModeExplicit).toBeUndefined();
+    const persisted = JSON.parse(legacyFullStorage.getItem(SAVE_STORAGE_KEY)!);
+    expect(persisted.audio.musicMode).toBe('ambience');
+    expect(persisted.builtinAmbienceDefaultMigrated).toBe(true);
+
+    // Untouched migrated profile can auto-enable 'full' when Steam pack or public/music/ tracks load
+    smMigrated.setAutoMusicMode('full');
+    expect(smMigrated.getData().audio.musicMode).toBe('full');
+    smMigrated.setAutoMusicMode('ambience');
+    expect(smMigrated.getData().audio.musicMode).toBe('ambience');
+
+    // 2. Post-migration explicit user toggle back to 'full' persists across reloads and is never downgraded
+    smMigrated.updateAudio({ musicMode: 'full' });
+    expect(smMigrated.getData().musicModeExplicit).toBe(true);
+    const reloadedFull = new SaveManager(legacyFullStorage);
+    expect(reloadedFull.getData().audio.musicMode).toBe('full');
+    expect(reloadedFull.getData().builtinAmbienceDefaultMigrated).toBe(true);
+    expect(reloadedFull.getData().musicModeExplicit).toBe(true);
+    // Auto-mode never overrides an explicit user choice
+    reloadedFull.setAutoMusicMode('ambience');
+    expect(reloadedFull.getData().audio.musicMode).toBe('full');
+
+    // 3. Pre-migration explicit 'off' is preserved untouched (and never overridden by auto-mode)
+    const offStorage = new MockStorage();
+    offStorage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        audio: { musicMode: 'off', sfxVolume: 0.77 },
+      }),
+    );
+    const smOff = new SaveManager(offStorage);
+    expect(smOff.getData().audio.musicMode).toBe('off');
+    expect(smOff.getData().audio.sfxVolume).toBe(0.77);
+    expect(smOff.getData().builtinAmbienceDefaultMigrated).toBe(true);
+    expect(smOff.getData().musicModeExplicit).toBe(true);
+    smOff.setAutoMusicMode('full');
+    expect(smOff.getData().audio.musicMode).toBe('off');
+
+    // 4. Pre-migration save carrying builtinAmbienceDefaultMigrated: true with 'full' keeps 'full'
+    expect(
+      validateSaveData({
+        builtinAmbienceDefaultMigrated: true,
+        audio: { musicMode: 'full' },
+      }).audio.musicMode,
+    ).toBe('full');
+
+    // 5. Missing or garbage musicMode sanitizes cleanly to 'ambience'
+    expect(validateSaveData({ audio: {} }).audio.musicMode).toBe('ambience');
+    expect(validateSaveData({ audio: { musicMode: 'bogus' } }).audio.musicMode).toBe('ambience');
   });
 });
 

@@ -5671,7 +5671,7 @@ export class MenuSystem {
         y,
         colSpan,
         'MUSIC MODE',
-        MUSIC_MODE_LABELS[save.audio.musicMode] ?? MUSIC_MODE_LABELS.full,
+        MUSIC_MODE_LABELS[save.audio.musicMode] ?? MUSIC_MODE_LABELS.ambience,
         () => ({
           type: 'update_audio',
           partial: { musicMode: cycleMusicMode(save.audio.musicMode) },

@@ -15,7 +15,8 @@
     "test": "vitest run",
     "verify:assets": "tsx scripts/verify/verify-assets.ts",
     "verify:sim": "tsx scripts/verify/verify-sim.ts",
-    "verify": "npm run typecheck && npm run test && npm run verify:assets && npm run verify:sim"
+    "verify": "npm run typecheck && npm run test && npm run verify:assets && npm run verify:sim",
+    "pack:music": "node scripts/pack-music.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
