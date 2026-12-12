@@ -794,6 +794,13 @@ function finishThrownWeapon(state: SimState, proj: ProjectileEntity, rng: Seeded
   // Chicken Ultra B (Determination): weapon teleports right back to hand!
   if (player.mutant === 'chicken' && hasUltra(player, 'chicken_b')) {
     if (alreadyHoldingSword) {
+      for (let s = 0; s < 2; s++) {
+        const sl = player.weapons[s];
+        if (sl && sl.weaponId === 'chicken_sword') {
+          sl.reloadTicks = 0;
+        }
+      }
+      player.activeCooldown = Math.min(player.activeCooldown, 4);
       emitEvent(state, { type: 'sfx', sound: 'sndChickenReturn', x: player.x, y: player.y });
       return;
     }
@@ -823,8 +830,18 @@ function finishThrownWeapon(state: SimState, proj: ProjectileEntity, rng: Seeded
     return;
   }
 
-  // Never duplicate chicken_sword on the floor if Chicken already holds one
-  if (alreadyHoldingSword) return;
+  // Never duplicate chicken_sword on the floor if Chicken already holds one —
+  // immediately release the airborne reload lock once the thrown sword lands so close-range throws stay snappy!
+  if (alreadyHoldingSword) {
+    for (let s = 0; s < 2; s++) {
+      const sl = player.weapons[s];
+      if (sl && sl.weaponId === 'chicken_sword') {
+        sl.reloadTicks = Math.min(sl.reloadTicks, 4);
+      }
+    }
+    player.activeCooldown = Math.min(player.activeCooldown, 8);
+    return;
+  }
 
   // Drop thrown weapon on guaranteed walkable floor, cleansed (cursed: false) with value: 0 (no pickup ammo/HP exploit!)
   const floorPos = isWorldSolid(state.map, proj.x, proj.y)

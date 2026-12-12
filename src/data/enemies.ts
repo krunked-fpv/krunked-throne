@@ -10,7 +10,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.5,
     contactDamage: 0,
     radius: 6,
-    radDrop: 2,
+    radDrop: 3,
     aiArchetype: 'bandit',
     sprites: {
       idle: 'sprBanditIdle',
@@ -33,7 +33,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.35,
     contactDamage: 1,
     radius: 4,
-    radDrop: 1,
+    radDrop: 2,
     aiArchetype: 'maggot',
     sprites: {
       idle: 'sprMaggotIdle',
@@ -75,7 +75,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 0,
     contactDamage: 0,
     radius: 9,
-    radDrop: 4,
+    radDrop: 6,
     aiArchetype: 'maggot_nest',
     sprites: {
       idle: 'sprMSpawnIdle',
@@ -97,7 +97,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.8,
     contactDamage: 1,
     radius: 9,
-    radDrop: 6,
+    radDrop: 8,
     aiArchetype: 'maggot',
     sprites: {
       idle: 'sprBigMaggotIdle',
@@ -119,7 +119,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.6,
     contactDamage: 5,
     radius: 9,
-    radDrop: 10,
+    radDrop: 14,
     aiArchetype: 'scorpion',
     sprites: {
       idle: 'sprScorpionIdle',
@@ -167,7 +167,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.35,
     contactDamage: 2,
     radius: 6,
-    radDrop: 3,
+    radDrop: 4,
     aiArchetype: 'rat',
     sprites: {
       idle: 'sprRatIdle',
@@ -188,7 +188,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.2,
     contactDamage: 1,
     radius: 11,
-    radDrop: 12,
+    radDrop: 16,
     aiArchetype: 'big_rat',
     sprites: {
       idle: 'sprRatkingIdle',
@@ -232,7 +232,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.5,
     contactDamage: 2,
     radius: 8,
-    radDrop: 8,
+    radDrop: 10,
     aiArchetype: 'gator',
     sprites: {
       idle: 'sprGatorIdle',
@@ -255,7 +255,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.35,
     contactDamage: 3,
     radius: 10,
-    radDrop: 12,
+    radDrop: 16,
     aiArchetype: 'gator',
     sprites: {
       idle: 'sprBuffGatorIdle',
@@ -325,7 +325,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.1,
     contactDamage: 1,
     radius: 7,
-    radDrop: 4,
+    radDrop: 6,
     aiArchetype: 'raven',
     sprites: {
       idle: 'sprRavenIdle',
@@ -349,7 +349,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.4,
     contactDamage: 1,
     radius: 7,
-    radDrop: 8,
+    radDrop: 10,
     aiArchetype: 'sniper',
     sprites: {
       idle: 'sprSniperIdle',
@@ -372,7 +372,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.65,
     contactDamage: 2,
     radius: 9,
-    radDrop: 8,
+    radDrop: 12,
     aiArchetype: 'salamander',
     sprites: {
       idle: 'sprSalamanderIdle',
@@ -395,7 +395,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.9,
     contactDamage: 5,
     radius: 6,
-    radDrop: 8,
+    radDrop: 10,
     aiArchetype: 'assassin',
     sprites: {
       idle: 'sprMeleeIdle',
@@ -489,7 +489,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.75,
     contactDamage: 3,
     radius: 8,
-    radDrop: 6,
+    radDrop: 8,
     aiArchetype: 'spider',
     sprites: {
       idle: 'sprSpiderIdle',
@@ -533,7 +533,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.0,
     contactDamage: 20,
     radius: 11,
-    radDrop: 14,
+    radDrop: 16,
     aiArchetype: 'laser_crystal',
     sprites: {
       idle: 'sprLaserCrystalIdle',
@@ -605,7 +605,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.5,
     contactDamage: 4,
     radius: 8,
-    radDrop: 7,
+    radDrop: 8,
     aiArchetype: 'snowbot',
     sprites: {
       idle: 'sprSnowBotIdle',
@@ -628,7 +628,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.0,
     contactDamage: 0,
     radius: 7,
-    radDrop: 4,
+    radDrop: 5,
     aiArchetype: 'bandit',
     sprites: {
       idle: 'sprSnowBanditIdle',
@@ -651,7 +651,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.3,
     contactDamage: 2,
     radius: 8,
-    radDrop: 8,
+    radDrop: 9,
     aiArchetype: 'wolf',
     sprites: {
       idle: 'sprWolfIdle',
@@ -674,7 +674,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.15,
     contactDamage: 3,
     radius: 12,
-    radDrop: 14,
+    radDrop: 18,
     aiArchetype: 'snow_tank',
     sprites: {
       idle: 'sprSnowTankIdle',
@@ -745,7 +745,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.0,
     contactDamage: 4,
     radius: 12,
-    radDrop: 14,
+    radDrop: 22,
     aiArchetype: 'rhino_freak',
     sprites: {
       idle: 'sprRhinoFreakIdle',
@@ -767,7 +767,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.9,
     contactDamage: 3,
     radius: 7,
-    radDrop: 5,
+    radDrop: 8,
     aiArchetype: 'explo_freak',
     sprites: {
       idle: 'sprExploFreakIdle',
@@ -789,7 +789,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.5,
     contactDamage: 0,
     radius: 7,
-    radDrop: 10,
+    radDrop: 15,
     aiArchetype: 'necromancer',
     sprites: {
       idle: 'sprNecromancerIdle',
@@ -811,7 +811,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 0,
     contactDamage: 1,
     radius: 8,
-    radDrop: 6,
+    radDrop: 10,
     aiArchetype: 'turret',
     sprites: {
       idle: 'sprTurretIdle',
@@ -837,7 +837,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.5,
     contactDamage: 2,
     radius: 9,
-    radDrop: 12,
+    radDrop: 16,
     aiArchetype: 'guardian',
     sprites: {
       idle: 'sprGuardianIdle',
@@ -861,7 +861,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.75,
     contactDamage: 3,
     radius: 9,
-    radDrop: 14,
+    radDrop: 20,
     aiArchetype: 'explo_guardian',
     sprites: {
       idle: 'sprExploGuardianIdle',
@@ -885,7 +885,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.3,
     contactDamage: 6,
     radius: 13,
-    radDrop: 24,
+    radDrop: 34,
     aiArchetype: 'guardian_dog',
     sprites: {
       idle: 'sprDogGuardianWalk',
@@ -1484,7 +1484,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.4,
     contactDamage: 10,
     radius: 14,
-    radDrop: 30,
+    radDrop: 45,
     aiArchetype: 'boss',
     isBoss: true,
     sprites: {
@@ -1510,7 +1510,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 1.0,
     contactDamage: 5,
     radius: 22,
-    radDrop: 90,
+    radDrop: 120,
     aiArchetype: 'boss',
     isBoss: true,
     sprites: {
@@ -1562,7 +1562,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 0.75,
     contactDamage: 8,
     radius: 34,
-    radDrop: 120,
+    radDrop: 260,
     aiArchetype: 'boss',
     isBoss: true,
     sprites: {
@@ -1587,7 +1587,7 @@ export const ENEMIES: Record<string, EnemyDef> = {
     moveSpeed: 2.1,
     contactDamage: 6,
     radius: 26,
-    radDrop: 140,
+    radDrop: 320,
     aiArchetype: 'boss',
     isBoss: true,
     sprites: {

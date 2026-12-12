@@ -745,8 +745,8 @@ function handleMutantActive(
         player.shielding = true;
         player.activeTimer = hasTB ? 20 : 32;
         emitEvent(state, { type: 'sfx', sound: 'sndCrystalShield', x: player.x, y: player.y });
-      } else if (player.shielding && !input.activeHeld && player.activeTimer < (hasTB ? 14 : 24)) {
-        // Allow early release
+      } else if (player.shielding && !input.activeHeld && player.activeTimer <= (hasTB ? 16 : 28)) {
+        // Allow crisp early release after 4 ticks (133ms) instead of clunky 9-tick lock-in
         player.activeTimer = 0;
       }
 
@@ -771,8 +771,8 @@ function handleMutantActive(
         }
         if (player.activeTimer <= 0) {
           player.shielding = false;
-          // Apply cooldown AFTER shield finishes (prevents infinite shield spam!)
-          player.activeCooldown = 10;
+          // Apply cooldown AFTER shield finishes (prevents infinite shield spam while keeping base shield snappy!)
+          player.activeCooldown = hasTB ? 10 : 6;
           // Crystal Throne Butt: Teleport toward cursor (clamped to max 220px) with exit iframes!
           // Never snaps backward to map spawn when aiming deep into solid rock.
           if (hasTB) {
@@ -858,7 +858,8 @@ function handleMutantActive(
         const radiusSq = radius * radius;
         const force = hasTB ? 1.7 : 1.1;
 
-        // Telekinesis ALWAYS pulls enemies toward Eyes (skipping elevated/sleeping/disguised foes)
+        // Telekinesis pulls enemies smoothly into firing/melee range while holding a crisp personal-space ward
+        // so holding RMB never magnetically drags contact-damage swarmers straight into Eyes's face!
         for (let i = state.enemies.length - 1; i >= 0; i--) {
           const e = state.enemies[i]!;
           if (e.friendly || e.hp <= 0 || e.elevated || e.aiState === 'sleep' || e.aiState === 'disguised') continue;
@@ -868,16 +869,33 @@ function handleMutantActive(
           if (dSq > 1e-4 && dSq <= radiusSq) {
             const d = Math.sqrt(dSq);
             const bossScale = e.isBoss ? 0.35 : 1.0;
-            const res = moveCircleWithSlide(
-              state.map,
-              e.x,
-              e.y,
-              (dx / d) * force * bossScale,
-              (dy / d) * force * bossScale,
-              e.radius,
-            );
-            e.x = res.x;
-            e.y = res.y;
+            const holdDist = player.radius + e.radius + 14;
+            if (d > holdDist) {
+              const pullMag = Math.min(force * bossScale, d - holdDist);
+              const res = moveCircleWithSlide(
+                state.map,
+                e.x,
+                e.y,
+                (dx / d) * pullMag,
+                (dy / d) * pullMag,
+                e.radius,
+              );
+              e.x = res.x;
+              e.y = res.y;
+            } else if (!e.isBoss && d < holdDist) {
+              // Psychic ward gently cushions close swarmers at the perimeter without teleporting them away from bullets
+              const wardMag = Math.min(hasTB ? 2.2 : 1.65, holdDist - d);
+              const res = moveCircleWithSlide(
+                state.map,
+                e.x,
+                e.y,
+                -(dx / d) * wardMag,
+                -(dy / d) * wardMag,
+                e.radius,
+              );
+              e.x = res.x;
+              e.y = res.y;
+            }
           }
         }
 
@@ -1028,13 +1046,19 @@ function handleMutantActive(
 
     case 'plant': {
       if (input.activePressed && player.activeCooldown <= 0) {
-        const spd = 16;
+        // Cursor-accurate snare placement (blooms right where aimed within [16..256px], or earlier on enemy/wall hit!)
+        const spawnDist = 8;
+        const cursorDist = Math.hypot(input.aimWorldX - player.x, input.aimWorldY - player.y);
+        const targetDist = Math.max(16, Math.min(256, cursorDist));
+        const travelDist = Math.max(4, targetDist - spawnDist);
+        const travelTicks = Math.max(1, Math.min(16, Math.ceil(travelDist / 16)));
+        const spd = travelDist / travelTicks;
         state.projectiles.push({
           id: allocEntityId(state),
           kind: 'snare',
           team: 'player',
-          x: player.x + Math.cos(aimAngle) * 8,
-          y: player.y + Math.sin(aimAngle) * 8,
+          x: player.x + Math.cos(aimAngle) * spawnDist,
+          y: player.y + Math.sin(aimAngle) * spawnDist,
           prevX: player.x,
           prevY: player.y,
           vx: Math.cos(aimAngle) * spd,
@@ -1042,8 +1066,8 @@ function handleMutantActive(
           angle: aimAngle,
           radius: 5,
           damage: 2,
-          lifeTicks: 16,
-          maxLifeTicks: 16,
+          lifeTicks: travelTicks,
+          maxLifeTicks: travelTicks,
           pierce: 0,
           bounce: 0,
           explosionRadius: 0,
@@ -1317,6 +1341,17 @@ function handleMutantActive(
             sound: spawnCount > 1 ? 'sndSpawnSuperAlly' : 'sndSpawnAlly',
             x: player.x,
             y: player.y,
+          });
+        } else {
+          // Clear audio/visual feedback when Rebel cannot spare HP to summon an ally (never silently swallow RMB!)
+          player.activeCooldown = 6;
+          emitEvent(state, { type: 'sfx', sound: 'sndEmpty', x: player.x, y: player.y });
+          emitEvent(state, {
+            type: 'pickup_text',
+            x: player.x,
+            y: player.y - 12,
+            text: 'LOW HP!',
+            color: '#ff5252',
           });
         }
       }
@@ -1784,7 +1819,7 @@ function collectPickupsAndChests(state: SimState, input: InputFrame, rng: Seeded
       prop.kind === 'pizza_chest' ||
       prop.kind === 'idpd_canister'
     ) {
-      if (circleOverlap(player.x, player.y, player.radius + 6, prop.x, prop.y, prop.radius)) {
+      if (circleOverlap(player.x, player.y, player.radius + 9, prop.x, prop.y, prop.radius)) {
         openChest(state, prop, rng);
       }
     }
@@ -1792,7 +1827,7 @@ function collectPickupsAndChests(state: SimState, input: InputFrame, rng: Seeded
 
   // 2. Collect non-weapon pickups automatically; Crown of Protection heals on walking over fresh weapons; weapon pickup on E
   let nearestWep: PickupEntity | null = null;
-  let nearestWepDistSq = 28 * 28;
+  let nearestWepDistSq = 34 * 34;
 
   for (let i = state.pickups.length - 1; i >= 0; i--) {
     const pk = state.pickups[i]!;

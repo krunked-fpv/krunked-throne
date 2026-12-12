@@ -24,14 +24,15 @@ interface AmmoPoolHudSpec {
   ammoIconsFrame: number;
   color: string;
   lowLabel: string;
+  emptyLabel: string;
 }
 
 const AMMO_POOL_SPECS: readonly AmmoPoolHudSpec[] = [
-  { type: 'bullet', iconSprites: ['sprBulletIcon'], ammoIconsFrame: 0, color: '#f5cc47', lowLabel: 'LOW BULLETS' },
-  { type: 'shell', iconSprites: ['sprShotIcon', 'sprShellIcon'], ammoIconsFrame: 1, color: '#e65c38', lowLabel: 'LOW SHELLS' },
-  { type: 'bolt', iconSprites: ['sprBoltIcon'], ammoIconsFrame: 2, color: '#59e06e', lowLabel: 'LOW BOLTS' },
-  { type: 'explosive', iconSprites: ['sprExploIcon'], ammoIconsFrame: 3, color: '#ff8a2b', lowLabel: 'LOW EXPLOSIVES' },
-  { type: 'energy', iconSprites: ['sprEnergyIcon'], ammoIconsFrame: 4, color: '#59c7ff', lowLabel: 'LOW ENERGY' },
+  { type: 'bullet', iconSprites: ['sprBulletIcon'], ammoIconsFrame: 0, color: '#f5cc47', lowLabel: 'LOW BULLETS', emptyLabel: 'NO BULLETS' },
+  { type: 'shell', iconSprites: ['sprShotIcon', 'sprShellIcon'], ammoIconsFrame: 1, color: '#e65c38', lowLabel: 'LOW SHELLS', emptyLabel: 'NO SHELLS' },
+  { type: 'bolt', iconSprites: ['sprBoltIcon'], ammoIconsFrame: 2, color: '#59e06e', lowLabel: 'LOW BOLTS', emptyLabel: 'NO BOLTS' },
+  { type: 'explosive', iconSprites: ['sprExploIcon'], ammoIconsFrame: 3, color: '#ff8a2b', lowLabel: 'LOW EXPLOSIVES', emptyLabel: 'NO EXPLOSIVES' },
+  { type: 'energy', iconSprites: ['sprEnergyIcon'], ammoIconsFrame: 4, color: '#59c7ff', lowLabel: 'LOW ENERGY', emptyLabel: 'NO ENERGY' },
 ];
 
 export type HudInputDeviceMode = 'kbm' | 'gamepad' | 'touch';
@@ -783,6 +784,14 @@ export function renderTopLeftGameplayHud(
       ctx.fillRect(cursorX, wepRowY + activeBoxH + 1, rBarW, 1);
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(cursorX, wepRowY + activeBoxH + 1, Math.max(1, Math.round(rBarW * frac)), 1);
+    } else if (secondarySlot && !isSteroids) {
+      // Crisp 1px gold active-slot caret underline so active vs secondary weapon swaps read instantaneously!
+      const uW = Math.max(10, Math.min(visualW, 18));
+      const ux = cursorX + Math.floor((visualW - uW) * 0.5);
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(ux - 1, wepRowY + activeBoxH, uW + 2, 2);
+      ctx.fillStyle = '#ffe047';
+      ctx.fillRect(ux, wepRowY + activeBoxH, uW, 1);
     }
 
     cursorX += visualW + (isBuiltinHudRaster ? 4 : 3);
@@ -864,6 +873,32 @@ export function renderTopLeftGameplayHud(
   if (secDef?.ammoType && secDef.ammoType !== 'melee') equippedTypes.add(secDef.ammoType);
 
   let lowAmmoWarningText = '';
+  let lowAmmoIsZero = false;
+
+  // Prioritize active weapon's empty/low urgency first, then secondary weapon
+  const priorityOrder: AmmoType[] = [];
+  if (activeDef?.ammoType && activeDef.ammoType !== 'melee') priorityOrder.push(activeDef.ammoType);
+  if (secDef?.ammoType && secDef.ammoType !== 'melee' && !priorityOrder.includes(secDef.ammoType)) {
+    priorityOrder.push(secDef.ammoType);
+  }
+  if (player.gunWarrantTicks <= 0) {
+    for (let pIdx = 0; pIdx < priorityOrder.length; pIdx++) {
+      const pType = priorityOrder[pIdx]!;
+      const spec = AMMO_POOL_SPECS.find((s) => s.type === pType);
+      if (!spec) continue;
+      const count = player.ammo[pType] ?? 0;
+      const max = Math.max(1, player.ammoMax[pType] ?? 1);
+      if (count === 0) {
+        lowAmmoWarningText = spec.emptyLabel;
+        lowAmmoIsZero = true;
+        break;
+      }
+      if (count / max <= 0.2) {
+        lowAmmoWarningText = spec.lowLabel;
+        break;
+      }
+    }
+  }
 
   for (let i = 0; i < AMMO_POOL_SPECS.length; i++) {
     const spec = AMMO_POOL_SPECS[i]!;
@@ -872,11 +907,6 @@ export function renderTopLeftGameplayHud(
     const max = Math.max(1, player.ammoMax[spec.type] ?? 1);
     const frac = Math.max(0, Math.min(1, count / max));
     const isEquipped = equippedTypes.has(spec.type);
-    const isLow = player.gunWarrantTicks <= 0 && (count === 0 || frac <= 0.2);
-
-    if (isEquipped && isLow && !lowAmmoWarningText) {
-      lowAmmoWarningText = spec.lowLabel;
-    }
 
     let drewIcon = false;
     const iconBoxW = 8;
@@ -969,11 +999,12 @@ export function renderTopLeftGameplayHud(
     warnX = rx + 12;
   }
 
-  // Blinking bright red `LOW ENERGY` / `LOW BULLETS` / `LOW SHELLS` right beside ammo icons!
-  const showingLowAmmo = Boolean(lowAmmoWarningText && Math.floor(state.tick / 10) % 2 === 0);
+  // Blinking bright red `NO SHELLS` (urgent faster flash when empty!) or `LOW SHELLS` right beside ammo icons!
+  const warnCadence = lowAmmoIsZero ? 7 : 10;
+  const showingLowAmmo = Boolean(lowAmmoWarningText && Math.floor(state.tick / warnCadence) % 2 === 0);
   if (showingLowAmmo) {
     fonts.draw(ctx, lowAmmoWarningText, warnX, ammoY + 1, 'fntM1', {
-      color: '#ff3020',
+      color: lowAmmoIsZero ? '#ff2424' : '#ff5a28',
       outline: true,
     });
   } else if (isUltraLevel) {

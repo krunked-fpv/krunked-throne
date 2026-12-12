@@ -704,7 +704,7 @@ export function spawnExplosion(
     const dy = prop.y - y;
     const reach = effectiveRadius + prop.radius;
     if (dx * dx + dy * dy <= reach * reach) {
-      if (team !== 'enemy' || prop.kind !== 'proto_statue') {
+      if (team === 'player' || prop.kind !== 'proto_statue') {
         damageProp(state, prop, Math.max(4, Math.round(damage * 0.5)), rng);
       }
     }
@@ -929,6 +929,36 @@ export function damageProp(
         cause: 'GENERATOR EXPLOSION',
         killerSprite: 'sprBigGenerator',
       });
+      // Authentic Nuclear Throne 7-3 generator rad burst (+30 rads) + clutch ammo drop for carried weapon!
+      spawnPickup(state, 'big_rad', prop.x, prop.y, { value: 10 }, rng);
+      spawnPickup(state, 'big_rad', prop.x, prop.y, { value: 10 }, rng);
+      spawnPickup(state, 'big_rad', prop.x, prop.y, { value: 10 }, rng);
+      if (state.crown !== 'guns') {
+        const p = state.player;
+        let lowestType: (typeof NON_MELEE_AMMO_TYPES)[number] | null = null;
+        let lowestFill = Infinity;
+        for (let s = 0; s < 2; s++) {
+          const sl = p.weapons[s];
+          if (!sl) continue;
+          const wDef = WEAPONS[sl.weaponId];
+          if (wDef && wDef.ammoType !== 'melee') {
+            const fill = (p.ammo[wDef.ammoType] ?? 0) / Math.max(1, p.ammoMax[wDef.ammoType] ?? 1);
+            if (fill < lowestFill) {
+              lowestFill = fill;
+              lowestType = wDef.ammoType;
+            }
+          }
+        }
+        const chosenAmmo = lowestType ?? rng.pick(NON_MELEE_AMMO_TYPES);
+        spawnPickup(
+          state,
+          'ammo',
+          prop.x,
+          prop.y,
+          { ammoType: chosenAmmo, value: AMMO_PICKUP_AMOUNT[chosenAmmo] },
+          rng,
+        );
+      }
       emitEvent(state, {
         type: 'pickup_text',
         x: prop.x,
@@ -1023,8 +1053,18 @@ export function applyDamageToEnemy(
   const actualDmg = Math.max(1, Math.round(damage));
   enemy.hp -= actualDmg;
   enemy.hurtFlashTicks = 4;
-  enemy.vx += knockX * (enemy.isBoss ? 0.16 : 0.78);
-  enemy.vy += knockY * (enemy.isBoss ? 0.16 : 0.78);
+  // Stationary/rail bosses (Krunked Throne, Technomancer) take zero translational knockback drift;
+  // massive bosses (radius >= 20, e.g., Big Dog) resist rapid-fire knockback stalling.
+  const knockMult =
+    enemy.bossId === 'nuclear_throne' || enemy.bossId === 'technomancer'
+      ? 0
+      : enemy.isBoss
+        ? enemy.radius >= 20
+          ? 0.06
+          : 0.16
+        : 0.78;
+  enemy.vx += knockX * knockMult;
+  enemy.vy += knockY * knockMult;
   state.stats.damageDealt += actualDmg;
 
   const def = ENEMIES[enemy.defId];
@@ -1371,31 +1411,62 @@ export function applyDamageToEnemy(
     spawnPickup(state, 'hp', dropPos.x, dropPos.y, { value: 2 }, rng);
   }
 
-  // Ammo drop (scales inversely with active weapon fullness + mild critical pity below 20% active ammo;
-  // holding 2 cursed weapons converts to cursed_ammo!)
+  // Ammo drop (evaluates BOTH carried ranged weapons, scales with scarcity & tanky foes, and rewards boss kills!)
   const dualCursed = Boolean(player.weapons[0]?.cursed && player.weapons[1]?.cursed);
   if (state.crown !== 'guns') {
-    const activeWep = getWeaponDef(player.weapons[player.activeSlot]?.weaponId ?? 'revolver');
+    const slot0Def = player.weapons[0] ? getWeaponDef(player.weapons[0].weaponId) : null;
+    const slot1Def = player.weapons[1] ? getWeaponDef(player.weapons[1].weaponId) : null;
+    const activeWep = player.weapons[player.activeSlot]
+      ? getWeaponDef(player.weapons[player.activeSlot]!.weaponId)
+      : getWeaponDef('revolver');
     const secondarySlot = player.weapons[player.activeSlot === 0 ? 1 : 0];
     const secondaryWep = secondarySlot ? getWeaponDef(secondarySlot.weaponId) : null;
+
+    const carriedTypes: Array<(typeof NON_MELEE_AMMO_TYPES)[number]> = [];
+    if (activeWep.ammoType !== 'melee') carriedTypes.push(activeWep.ammoType);
+    if (secondaryWep && secondaryWep.ammoType !== 'melee' && !carriedTypes.includes(secondaryWep.ammoType)) {
+      carriedTypes.push(secondaryWep.ammoType);
+    }
+
+    let lowestCarried: (typeof NON_MELEE_AMMO_TYPES)[number] | null = null;
+    let lowestFill = Infinity;
+    for (let c = 0; c < carriedTypes.length; c++) {
+      const at = carriedTypes[c]!;
+      const mx = Math.max(1, player.ammoMax[at] ?? 1);
+      const fill = Math.min(1, (player.ammo[at] ?? 0) / mx);
+      if (fill < lowestFill) {
+        lowestFill = fill;
+        lowestCarried = at;
+      }
+    }
+
+    const canFireSlot = (def: typeof slot0Def): boolean => {
+      if (!def) return false;
+      if (def.ammoType === 'melee') return true;
+      return (player.ammo[def.ammoType] ?? 0) >= def.ammoCost;
+    };
+    const bothDry = carriedTypes.length > 0 && !canFireSlot(slot0Def) && !canFireSlot(slot1Def);
+
+    const activeFill =
+      activeWep.ammoType !== 'melee' && player.ammoMax[activeWep.ammoType] > 0
+        ? Math.min(1, player.ammo[activeWep.ammoType] / player.ammoMax[activeWep.ammoType])
+        : 1;
+    // Prefer the emptiest carried ranged weapon when active is melee, high, or another slot is critically low!
     const preferredAmmoType =
-      activeWep.ammoType !== 'melee'
-        ? activeWep.ammoType
-        : secondaryWep && secondaryWep.ammoType !== 'melee'
-          ? secondaryWep.ammoType
-          : null;
-    const isRangedActive = preferredAmmoType !== null && player.ammoMax[preferredAmmoType] > 0;
-    const ammoFill = isRangedActive
-      ? Math.min(1, player.ammo[preferredAmmoType] / player.ammoMax[preferredAmmoType])
-      : 0.5;
-    const isCritLowAmmo = isRangedActive && ammoFill < 0.2;
-    const scarcityBoost = 1 + (1 - ammoFill) * 0.65 + (isCritLowAmmo ? 0.45 : 0);
-    const activeAffinity = isCritLowAmmo ? 0.8 : 0.65;
-    if (rng.chance(0.11 * scarcityBoost * dropMult)) {
-      const chosenAmmo =
-        preferredAmmoType !== null && rng.chance(activeAffinity)
-          ? preferredAmmoType
-          : rng.pick(NON_MELEE_AMMO_TYPES);
+      lowestCarried !== null && (activeWep.ammoType === 'melee' || activeFill >= 0.7 || lowestFill < 0.25)
+        ? lowestCarried
+        : activeWep.ammoType !== 'melee'
+          ? activeWep.ammoType
+          : lowestCarried;
+
+    const effectiveFill = lowestCarried !== null ? lowestFill : 0.5;
+    const isCritLowAmmo = lowestCarried !== null && effectiveFill < 0.22;
+    const heavyFoeBonus = enemy.maxHp >= 35 ? 0.7 : 0;
+    const scarcityBoost =
+      1 + (1 - effectiveFill) * 0.75 + (isCritLowAmmo ? 0.65 : 0) + (bothDry ? 1.35 : 0) + heavyFoeBonus;
+    const activeAffinity = bothDry ? 0.92 : isCritLowAmmo ? 0.85 : 0.72;
+
+    const spawnAmmoPack = (aType: (typeof NON_MELEE_AMMO_TYPES)[number]) => {
       if (dualCursed) {
         spawnPickup(
           state,
@@ -1403,8 +1474,8 @@ export function applyDamageToEnemy(
           dropPos.x,
           dropPos.y,
           {
-            ammoType: chosenAmmo,
-            value: Math.round(AMMO_PICKUP_AMOUNT[chosenAmmo] * 1.5),
+            ammoType: aType,
+            value: Math.round(AMMO_PICKUP_AMOUNT[aType] * 1.5),
             cursed: true,
           },
           rng,
@@ -1415,31 +1486,54 @@ export function applyDamageToEnemy(
           'ammo',
           dropPos.x,
           dropPos.y,
-          { ammoType: chosenAmmo, value: AMMO_PICKUP_AMOUNT[chosenAmmo] },
+          { ammoType: aType, value: AMMO_PICKUP_AMOUNT[aType] },
           rng,
         );
       }
+    };
+
+    if (enemy.isBoss) {
+      // Celebratory boss ammo drop: 1-2 carried-weapon packs so beating a boss never leaves you dry!
+      const bossPacks = effectiveFill < 0.55 ? 2 : 1;
+      for (let bp = 0; bp < bossPacks; bp++) {
+        const chosen = preferredAmmoType ?? rng.pick(NON_MELEE_AMMO_TYPES);
+        spawnAmmoPack(chosen);
+      }
+    } else if (rng.chance(0.11 * scarcityBoost * dropMult)) {
+      const chosenAmmo =
+        preferredAmmoType !== null && rng.chance(activeAffinity)
+          ? preferredAmmoType
+          : rng.pick(NON_MELEE_AMMO_TYPES);
+      spawnAmmoPack(chosenAmmo);
     }
   }
 
-  // Weapon drop (Crown of Guns / Heavy Heart / Boss drop) — uses difficulty + authentic area weaponTierBase!
+  // Weapon drop (Crown of Guns / Heavy Heart / Boss drop) — starter-excluded, duplicate-avoiding, tight top-tier band!
   let wepDropChance = enemy.isBoss ? 1.0 : 0.025;
   if (state.crown === 'guns') wepDropChance = Math.max(wepDropChance, 0.22);
   if (hasMutation(player, 'heavy_heart')) wepDropChance *= 2.5;
   if (rng.chance(wepDropChance)) {
     const areaDef = getAreaDef(state.areaCode);
     const robotBonus = player.mutant === 'robot' ? 1 : 0;
-    const diffTier = Math.max(areaDef.weaponTierBase + state.loop * 4, Math.min(12, state.difficulty ?? 1));
-    const tier = Math.min(12, Math.max(1, diffTier + robotBonus));
-    let minTier = Math.max(0, tier - 4);
+    const diffTier = Math.max(areaDef.weaponTierBase + state.loop * 4, Math.min(11, state.difficulty ?? 1));
+    const tier = Math.min(11, Math.max(1, diffTier + robotBonus));
+    let minTier = diffTier === 0 ? 0 : Math.max(1, tier - 2);
     if (player.mutant === 'robot' && hasUltra(player, 'robot_a')) {
       minTier = Math.min(tier, Math.max(minTier, 4));
     }
     const allowCursed = state.crown === 'curses' || state.biome === 'cursed_caves';
     const dropCursed = allowCursed && rng.chance(0.35);
-    const maxRollTier = dropCursed ? Math.min(12, tier + 2) : tier;
-    const pool = getWeaponsByTier(minTier, maxRollTier, false, { hardMode: Boolean(state.hardMode) });
-    const chosen = pool.length > 0 ? rng.pick(pool) : WEAPONS.revolver!;
+    const maxRollTier = dropCursed ? Math.min(11, tier + 2) : tier;
+    const rawPool = getWeaponsByTier(minTier, maxRollTier, false, { hardMode: Boolean(state.hardMode) });
+    const starters = new Set(['rusty_revolver', 'revolver', 'rogue_rifle', 'chicken_sword']);
+    const heldIds = new Set<string>();
+    if (player.weapons[0]) heldIds.add(player.weapons[0].weaponId);
+    if (player.weapons[1]) heldIds.add(player.weapons[1].weaponId);
+    let filtered = rawPool.filter((w) => !starters.has(w.id));
+    if (filtered.length === 0) filtered = rawPool;
+    const nonDup = filtered.filter((w) => !heldIds.has(w.id));
+    if (nonDup.length > 0) filtered = nonDup;
+    const chosen = filtered.length > 0 ? rng.pick(filtered) : WEAPONS.shotgun!;
     spawnPickup(
       state,
       'weapon',

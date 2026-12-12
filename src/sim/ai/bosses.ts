@@ -105,12 +105,12 @@ function moveBossBody(
     return { hitWall };
   }
 
-  if (opts.carveWalls && (Math.abs(stepX) > 0.1 || Math.abs(stepY) > 0.1)) {
+  if (opts.carveWalls && (Math.abs(stepX) > 0.05 || Math.abs(stepY) > 0.05)) {
     const carved = carveCircle(
       state.map,
       boss.x + stepX,
       boss.y + stepY,
-      boss.radius + 4,
+      boss.radius + 6,
       true,
     );
     if (carved > 0) {
@@ -118,7 +118,21 @@ function moveBossBody(
     }
   }
 
-  const mv = moveCircleWithSlide(state.map, boss.x, boss.y, stepX, stepY, boss.radius);
+  let mv = moveCircleWithSlide(state.map, boss.x, boss.y, stepX, stepY, boss.radius);
+  if (mv.hitWall && opts.carveWalls && (Math.abs(stepX) > 0.05 || Math.abs(stepY) > 0.05)) {
+    // Tile-center carve radius must exceed boss.radius + half-tile diagonal (~11.31px) to clear corner blocks
+    const cleared = carveCircle(
+      state.map,
+      boss.x + stepX,
+      boss.y + stepY,
+      boss.radius + 12,
+      true,
+    );
+    if (cleared > 0) {
+      emitEvent(state, { type: 'shake', trauma: 0.14 });
+      mv = moveCircleWithSlide(state.map, boss.x, boss.y, stepX, stepY, boss.radius);
+    }
+  }
   boss.x = mv.x;
   boss.y = mv.y;
   return { hitWall: mv.hitWall };
@@ -334,6 +348,9 @@ export function addToxicGasCloud(
 export function stepToxicGasClouds(state: SimState, rng: SeededRng): void {
   const ext = getExtendedAreaRuntime(state);
   const player = state.player;
+  // Deduplicate gas healing per enemy per tick so overlapping clouds never stack into immortality!
+  const healedEnemyIds = new Set<number>();
+  let damagedPlayerThisTick = false;
 
   for (let i = ext.toxicGasClouds.length - 1; i >= 0; i--) {
     const cloud = ext.toxicGasClouds[i]!;
@@ -360,24 +377,27 @@ export function stepToxicGasClouds(state: SimState, rng: SeededRng): void {
 
     if (state.tick % 12 !== 0) continue;
 
-    // Toxic Gas damages non-Frog players
+    // Toxic Gas damages non-Frog players (at most once per tick even across overlapping clouds)
     if (
+      !damagedPlayerThisTick &&
       cloud.owner === 'enemy' &&
       player.alive &&
       player.mutant !== 'frog' &&
       circleOverlap(player.x, player.y, player.radius, cloud.x, cloud.y, cloud.radius)
     ) {
-      applyDamageToPlayer(state, 2, 'TOXIC GAS', 'sprFrogGas', rng);
+      damagedPlayerThisTick = true;
+      applyDamageToPlayer(state, 2, 'TOXIC GAS', 'sprFrogGas', rng, { isToxic: true });
     }
 
-    // Heals Mom & Toxic Ballguy (+2 HP) AND transforms regular Ballguy -> Toxic Ballguy!
+    // Heals Mom & Toxic Ballguy (+2 HP once per 24 ticks, never stacking across overlapping clouds) AND transforms regular Ballguy!
     for (let eIdx = 0; eIdx < state.enemies.length; eIdx++) {
       const e = state.enemies[eIdx]!;
       if (e.hp <= 0 || e.friendly) continue;
       if (!circleOverlap(e.x, e.y, e.radius, cloud.x, cloud.y, cloud.radius)) continue;
 
       if (e.defId === 'mom' || e.defId === 'toxic_ballguy') {
-        if (e.hp < e.maxHp) {
+        if (state.tick % 24 === 0 && e.hp < e.maxHp && !healedEnemyIds.has(e.id)) {
+          healedEnemyIds.add(e.id);
           e.hp = Math.min(e.maxHp, e.hp + 2);
           emitEvent(state, {
             type: 'particle',
@@ -589,10 +609,36 @@ export function stepBossProjectiles(state: SimState, rng: SeededRng): void {
           y: proj.y,
           pitchJitter: 0.15,
         });
-        if (state.crown !== 'life' && player.hp < player.maxHp && rng.chance(0.45)) {
+        // Strongly bias Throne I / Throne II giant orb ammo drops toward carried ranged weapons (classic NT sustain loop!)
+        const carriedTypes: Array<(typeof NON_MELEE_AMMO_TYPES)[number]> = [];
+        for (let s = 0; s < 2; s++) {
+          const sl = player.weapons[s];
+          if (!sl) continue;
+          const wDef = WEAPONS[sl.weaponId];
+          if (wDef && wDef.ammoType !== 'melee' && !carriedTypes.includes(wDef.ammoType)) {
+            carriedTypes.push(wDef.ammoType);
+          }
+        }
+        let lowestCarried: (typeof NON_MELEE_AMMO_TYPES)[number] | null = null;
+        let lowestFill = Infinity;
+        for (let c = 0; c < carriedTypes.length; c++) {
+          const at = carriedTypes[c]!;
+          const mx = Math.max(1, player.ammoMax[at] ?? 1);
+          const fill = (player.ammo[at] ?? 0) / mx;
+          if (fill < lowestFill) {
+            lowestFill = fill;
+            lowestCarried = at;
+          }
+        }
+        const criticallyLowAmmo = lowestCarried !== null && lowestFill < 0.25;
+        const hpChance = criticallyLowAmmo ? 0.2 : player.hp <= player.maxHp * 0.5 ? 0.55 : 0.35;
+        if (state.crown !== 'life' && player.hp < player.maxHp && rng.chance(hpChance)) {
           spawnPickup(state, 'hp', proj.x, proj.y, { value: 2 }, rng);
         } else {
-          const ammoType = rng.pick(NON_MELEE_AMMO_TYPES);
+          const ammoType =
+            lowestCarried !== null && rng.chance(0.88)
+              ? lowestCarried
+              : rng.pick(NON_MELEE_AMMO_TYPES);
           spawnPickup(
             state,
             'ammo',
@@ -702,10 +748,16 @@ function stepBigBandit(state: SimState, boss: EnemyEntity, rng: SeededRng): void
     moveBossBody(state, boss, Math.cos(toPlayer) * 0.45, Math.sin(toPlayer) * 0.45);
     if (boss.aiTimer <= 0) {
       emitEvent(state, { type: 'sfx', sound: 'sndBigBanditStopShoot', x: boss.x, y: boss.y });
-      boss.aiState = 'tell';
-      boss.aiTimer = enraged ? 14 : 18;
-      boss.aimAngle = toPlayer;
-      emitEvent(state, { type: 'sfx', sound: 'sndBigBanditMeleeStart', x: boss.x, y: boss.y });
+      if (dist <= 185) {
+        boss.aiState = 'tell';
+        boss.aiTimer = enraged ? 15 : 18;
+        boss.aimAngle = toPlayer;
+        emitEvent(state, { type: 'sfx', sound: 'sndBigBanditMeleeStart', x: boss.x, y: boss.y });
+      } else {
+        // Never wind up a blind dash from off-screen (>185px); close distance first!
+        boss.aiState = 'reposition';
+        boss.aiTimer = enraged ? 16 : 20;
+      }
     }
     return;
   }
@@ -713,6 +765,19 @@ function stepBigBandit(state: SimState, boss: EnemyEntity, rng: SeededRng): void
   if (boss.aiState === 'tell') {
     // Lock dash direction clearly before wall-smashing dash!
     moveBossBody(state, boss, 0, 0);
+    if (boss.aiTimer % 3 === 0) {
+      emitEvent(state, {
+        type: 'particle',
+        kind: 'spark',
+        x: boss.x + Math.cos(boss.aimAngle) * 10,
+        y: boss.y + Math.sin(boss.aimAngle) * 10,
+        vx: -Math.cos(boss.aimAngle) * 1.1 + rng.range(-0.6, 0.6),
+        vy: -Math.sin(boss.aimAngle) * 1.1 + rng.range(-0.6, 0.6),
+        color: '#ff9048',
+        size: 3,
+        life: 6,
+      });
+    }
     if (boss.aiTimer <= 0) {
       boss.aiState = 'dash';
       boss.aiTimer = enraged ? 23 : 20;
@@ -773,19 +838,23 @@ function stepBigBandit(state: SimState, boss: EnemyEntity, rng: SeededRng): void
     return;
   }
 
-  // Default: reposition — if blocked by walls on phase 0, smash straight through with a dash!
+  // Default: reposition — close distance cleanly (carving through walls if blocked afar), and only dash on-screen!
   const strafeSign = boss.aiPhase % 2 === 0 ? 1 : -1;
   const moveAng = dist > 115 || !hasLos ? toPlayer : toPlayer + strafeSign * 1.1;
   const spd = enraged ? 2.8 : 2.3;
-  moveBossBody(state, boss, Math.cos(moveAng) * spd, Math.sin(moveAng) * spd);
+  moveBossBody(state, boss, Math.cos(moveAng) * spd, Math.sin(moveAng) * spd, {
+    carveWalls: !hasLos && dist > 165,
+  });
 
   if (boss.aiTimer <= 0) {
-    if (!hasLos && dist > 100 && boss.aiPhase === 0) {
-      // Iconic Big Bandit wall-smash approach when player hides behind canyon walls!
+    if (!hasLos && dist > 95 && dist <= 185 && boss.aiPhase === 0) {
+      // Iconic Big Bandit wall-smash approach when player hides behind visible canyon cover!
       boss.aiState = 'tell';
-      boss.aiTimer = 14;
+      boss.aiTimer = 15;
       boss.aimAngle = toPlayer;
       emitEvent(state, { type: 'sfx', sound: 'sndBigBanditMeleeStart', x: boss.x, y: boss.y });
+    } else if (dist > 185 && !hasLos) {
+      boss.aiTimer = 18;
     } else {
       boss.aiState = 'fire';
       boss.aiTimer = enraged ? 30 : 39;
@@ -811,8 +880,8 @@ function stepBigDog(state: SimState, boss: EnemyEntity, rng: SeededRng): void {
   if (boss.aiState === 'sleep') {
     const spotted =
       boss.hp < boss.maxHp ||
-      dist <= 110 ||
-      (dist <= 175 && hasLineOfSight(state.map, boss.x, boss.y, player.x, player.y));
+      dist <= 136 ||
+      (dist <= 185 && hasLineOfSight(state.map, boss.x, boss.y, player.x, player.y));
     if (spotted) {
       boss.aiState = 'wake';
       boss.aiTimer = 18;
@@ -919,11 +988,40 @@ function stepBigDog(state: SimState, boss: EnemyEntity, rng: SeededRng): void {
       }
     }
     if (boss.aiTimer <= 0) {
-      boss.aiState = 'crush_spin';
-      boss.aiTimer = 34;
+      boss.aiState = 'tell';
+      boss.aiTimer = 14;
+      boss.aimAngle = toPlayer;
       boss.targetX = Math.cos(toPlayer);
       boss.targetY = Math.sin(toPlayer);
+      emitEvent(state, { type: 'sfx', sound: 'sndBigDogTaunt', x: boss.x, y: boss.y });
+    }
+    return;
+  }
+
+  // Clear 14-tick telegraph wind-up before Big Dog's wall-crushing spin rush!
+  if (boss.aiState === 'tell') {
+    boss.aimAngle = toPlayer;
+    boss.targetX = Math.cos(toPlayer);
+    boss.targetY = Math.sin(toPlayer);
+    moveBossBody(state, boss, 0, 0);
+    if (boss.aiTimer % 3 === 0) {
+      emitEvent(state, {
+        type: 'particle',
+        kind: 'spark',
+        x: boss.x + rng.range(-12, 12),
+        y: boss.y + rng.range(-10, 10),
+        vx: rng.range(-1.4, 1.4),
+        vy: rng.range(-1.4, 1.4),
+        color: '#ffaa44',
+        size: 3,
+        life: 7,
+      });
+    }
+    if (boss.aiTimer <= 0) {
+      boss.aiState = 'crush_spin';
+      boss.aiTimer = 34;
       emitEvent(state, { type: 'sfx', sound: 'sndBigDogSpin', x: boss.x, y: boss.y });
+      emitEvent(state, { type: 'shake', trauma: 0.25 });
     }
     return;
   }
@@ -969,19 +1067,36 @@ function stepBigDog(state: SimState, boss: EnemyEntity, rng: SeededRng): void {
 // 3. LIL' HUNTER (5-3)
 // ============================================================================
 function performLilHunterSlam(state: SimState, boss: EnemyEntity): void {
-  const safe = findNearestFloor(state.map, boss.x, boss.y, 12);
+  const safe = findNearestFloor(state.map, boss.targetX || boss.x, boss.targetY || boss.y, 12);
   boss.x = safe.x;
   boss.y = safe.y;
+  boss.prevX = safe.x;
+  boss.prevY = safe.y;
   boss.elevated = false;
   boss.elevZ = 0;
   boss.invulnerable = false;
-  boss.contactDamage = ENEMIES.lil_hunter!.contactDamage;
+  // Brief 4-tick landing impact crouch (vulnerable immediately; jetpack 12-way fire ring & contact damage activate on tick 4)
+  // eliminates unfair frame-0 touch/ring telefrags while keeping full lethality!
+  boss.contactDamage = 0;
 
   carveCircle(state.map, boss.x, boss.y, 26, true);
   emitEvent(state, { type: 'sfx', sound: 'sndLilHunterLand', x: boss.x, y: boss.y });
   emitEvent(state, { type: 'shake', trauma: 0.55 });
+  emitEvent(state, {
+    type: 'particle',
+    kind: 'spark',
+    x: boss.x,
+    y: boss.y,
+    vx: 0,
+    vy: 0,
+    color: '#ff9038',
+    size: 14,
+    life: 6,
+  });
+}
 
-  // 12-way fire ring on landing!
+function fireLilHunterLandingRing(state: SimState, boss: EnemyEntity): void {
+  // 12-way jetpack flare ring erupting cleanly out of Lil' Hunter's landing crouch!
   for (let k = 0; k < 12; k++) {
     const ang = (k / 12) * Math.PI * 2;
     fireBossProjectile(state, 'lil_hunter', {
@@ -994,6 +1109,7 @@ function performLilHunterSlam(state: SimState, boss: EnemyEntity): void {
       radius: 5,
       lifeTicks: 34,
       sprite: 'sprFireLilHunter',
+      sound: k === 0 ? 'sndLilHunterFly' : undefined,
     });
   }
 }
@@ -1082,8 +1198,8 @@ function stepLilHunter(state: SimState, boss: EnemyEntity, rng: SeededRng): void
     if (boss.aiTimer <= 0) {
       performLilHunterSlam(state, boss);
       boss.aiState = 'grounded';
-      boss.aiTimer = 56;
-      boss.attackCooldown = 14;
+      boss.aiTimer = 60;
+      boss.attackCooldown = 18;
     }
     return;
   }
@@ -1112,28 +1228,75 @@ function stepLilHunter(state: SimState, boss: EnemyEntity, rng: SeededRng): void
       });
     }
     if (boss.aiTimer <= 0) {
+      // Lock a fair flanking landing spot (~56-74px offset from player) onto walkable floor immediately so the
+      // ground shadow & red landing ring stay 100% locked (0px drift!) for the entire 20-tick descent!
+      const baseAng = Math.atan2(boss.y - player.y, boss.x - player.x);
+      let landSpot: { x: number; y: number } | null = null;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const ang = baseAng + (attempt === 0 ? 0 : (attempt % 2 === 1 ? 1 : -1) * Math.ceil(attempt / 2) * 0.65);
+        const rad = rng.range(56, 74);
+        const cx = player.x + Math.cos(ang) * rad;
+        const cy = player.y + Math.sin(ang) * rad;
+        const cand = findNearestFloor(state.map, cx, cy, 8);
+        if (Math.hypot(cand.x - player.x, cand.y - player.y) >= 48) {
+          landSpot = cand;
+          break;
+        }
+      }
+      if (!landSpot) {
+        landSpot = findNearestFloor(state.map, player.x + Math.cos(baseAng) * 62, player.y + Math.sin(baseAng) * 62, 12);
+      }
+      boss.targetX = landSpot.x;
+      boss.targetY = landSpot.y;
+      boss.x = landSpot.x;
+      boss.y = landSpot.y;
+      boss.prevX = landSpot.x;
+      boss.prevY = landSpot.y;
       boss.aiState = 'slam';
-      boss.aiTimer = 16;
-      boss.targetX = player.x;
-      boss.targetY = player.y;
+      boss.aiTimer = 20;
+      boss.elevZ = 64;
       emitEvent(state, { type: 'sfx', sound: 'sndLilHunterFly', x: boss.x, y: boss.y });
+      emitEvent(state, {
+        type: 'particle',
+        kind: 'spark',
+        x: boss.targetX,
+        y: boss.targetY,
+        vx: 0,
+        vy: 0,
+        color: '#ff4852',
+        size: 12,
+        life: 10,
+      });
     }
     return;
   }
 
-  // Diving slam landing
+  // Diving slam landing (strictly vertical descent onto locked targetX/targetY -> 0px shadow offset!)
   if (boss.aiState === 'slam') {
     boss.elevated = true;
     boss.invulnerable = true;
-    boss.elevZ = Math.max(0, (boss.aiTimer / 16) * 58);
-    const tdx = boss.targetX - boss.x;
-    const tdy = boss.targetY - boss.y;
-    moveBossBody(state, boss, tdx * 0.25, tdy * 0.25, { flying: true });
+    boss.contactDamage = 0;
+    boss.x = boss.targetX;
+    boss.y = boss.targetY;
+    boss.elevZ = Math.max(0, (boss.aiTimer / 20) * 64);
+    if (boss.aiTimer % 4 === 0) {
+      emitEvent(state, {
+        type: 'particle',
+        kind: 'flame',
+        x: boss.x,
+        y: boss.y - boss.elevZ + 6,
+        vx: rng.range(-0.6, 0.6),
+        vy: -1.2,
+        color: '#ff7030',
+        size: 4,
+        life: 6,
+      });
+    }
     if (boss.aiTimer <= 0) {
       performLilHunterSlam(state, boss);
       boss.aiState = 'grounded';
-      boss.aiTimer = hurt ? 46 : 58;
-      boss.attackCooldown = 16;
+      boss.aiTimer = hurt ? 52 : 64;
+      boss.attackCooldown = 18;
     }
     return;
   }
@@ -1142,6 +1305,10 @@ function stepLilHunter(state: SimState, boss: EnemyEntity, rng: SeededRng): void
   boss.elevated = false;
   boss.elevZ = 0;
   boss.invulnerable = false;
+  if (boss.contactDamage === 0 && boss.attackCooldown <= 14) {
+    boss.contactDamage = ENEMIES.lil_hunter!.contactDamage;
+    fireLilHunterLandingRing(state, boss);
+  }
 
   const strafeDir = boss.aiPhase % 2 === 0 ? 1 : -1;
   const desiredAng = dist > 120 ? toPlayer : toPlayer + strafeDir * 1.35;
@@ -1204,9 +1371,10 @@ function stepLilHunter(state: SimState, boss: EnemyEntity, rng: SeededRng): void
 
   if (boss.aiTimer <= 0) {
     boss.aiState = 'fly';
-    boss.aiTimer = 30;
+    boss.aiTimer = 18;
     boss.elevated = true;
     boss.invulnerable = true;
+    boss.contactDamage = 0;
     boss.elevZ = 10;
     emitEvent(state, { type: 'sfx', sound: 'sndLilHunterLaunch', x: boss.x, y: boss.y });
   }
@@ -1275,6 +1443,10 @@ function stepNuclearThrone(state: SimState, boss: EnemyEntity, rng: SeededRng): 
   }
 
   boss.aiTimer -= 1;
+
+  // Rail-mounted stone Throne never gets shoved sideways off the red carpet or backward by weapon knockback!
+  boss.vx = 0;
+  boss.vy = 0;
 
   // Relentlessly advance south down the carpet crushing walls in path (stops above south edge)
   const ts = state.map.tileSize || TILE_SIZE;
@@ -1417,7 +1589,9 @@ function stepNuclearThrone(state: SimState, boss: EnemyEntity, rng: SeededRng): 
     const onCarpet =
       getTile(state.map, pTile.tx, pTile.ty) === TileType.Carpet ||
       Math.abs(player.x - boss.x) <= 44;
-    if (onCarpet || boss.aiPhase % 2 === 0) {
+    // Never wind up the Center Mega-Beam while the Throne's cannon mouth is off-screen above the player!
+    const cannonOnScreen = player.y - (boss.y + 20) <= 115;
+    if (cannonOnScreen && (onCarpet || boss.aiPhase % 2 === 0)) {
       boss.aiState = 'tell';
       boss.aiTimer = 34;
       emitEvent(state, { type: 'sfx', sound: 'sndNothingBeamWarn', x: boss.x, y: boss.y });
@@ -1608,11 +1782,50 @@ function stepMom(state: SimState, boss: EnemyEntity, rng: SeededRng): void {
   );
   boss.x = mv.x;
   boss.y = mv.y;
-  if (mv.hitX || Math.abs(boss.x - prevX) < Math.abs(boss.targetX * moveSpd) * 0.25) {
-    boss.targetX = -boss.targetX;
+  const moved = Math.hypot(boss.x - prevX, boss.y - prevY);
+  if (moved < moveSpd * 0.35) {
+    carveCircle(
+      state.map,
+      boss.x + boss.targetX * moveSpd * 2,
+      boss.y + boss.targetY * moveSpd * 2,
+      boss.radius + 12,
+      true,
+    );
+    carveCircle(state.map, boss.x, boss.y, boss.radius + 10, true);
   }
-  if (mv.hitY || Math.abs(boss.y - prevY) < Math.abs(boss.targetY * moveSpd) * 0.25) {
-    boss.targetY = -boss.targetY;
+  const ts = state.map.tileSize || TILE_SIZE;
+  const borderPad = ts * 2.5 + boss.radius;
+  const mapW = state.map.width * ts;
+  const mapH = state.map.height * ts;
+  let nudgedBorder = false;
+  if (moved < moveSpd * 0.5) {
+    if (boss.x < borderPad) {
+      boss.targetX = Math.abs(boss.targetX) + 0.45;
+      nudgedBorder = true;
+    } else if (boss.x > mapW - borderPad) {
+      boss.targetX = -Math.abs(boss.targetX) - 0.45;
+      nudgedBorder = true;
+    }
+    if (boss.y < borderPad) {
+      boss.targetY = Math.abs(boss.targetY) + 0.45;
+      nudgedBorder = true;
+    } else if (boss.y > mapH - borderPad) {
+      boss.targetY = -Math.abs(boss.targetY) - 0.45;
+      nudgedBorder = true;
+    }
+    if (nudgedBorder) {
+      const len = Math.hypot(boss.targetX, boss.targetY) || 1;
+      boss.targetX /= len;
+      boss.targetY /= len;
+    }
+  }
+  if (!nudgedBorder) {
+    if (mv.hitX || Math.abs(boss.x - prevX) < Math.abs(boss.targetX * moveSpd) * 0.25) {
+      boss.targetX = -boss.targetX;
+    }
+    if (mv.hitY || Math.abs(boss.y - prevY) < Math.abs(boss.targetY * moveSpd) * 0.25) {
+      boss.targetY = -boss.targetY;
+    }
   }
 
   // Alternate between Toxic Ball volleys (carve walls & spawn healing Toxic Gas) and laying Frog Eggs
@@ -1640,7 +1853,10 @@ function stepMom(state: SimState, boss: EnemyEntity, rng: SeededRng): void {
     } else {
       boss.aiState = 'lay_eggs';
       const existingEggs = state.props.filter((p) => p.kind === 'frog_egg' && p.hp > 0).length;
-      const toLay = Math.max(0, Math.min(rng.int(2, 4), 6 - existingEggs));
+      const liveBallguys = state.enemies.filter(
+        (e) => e.hp > 0 && !e.friendly && (e.defId === 'ballguy' || e.defId === 'toxic_ballguy'),
+      ).length;
+      const toLay = liveBallguys >= 8 ? 0 : Math.max(0, Math.min(rng.int(2, 3), 4 - existingEggs));
       for (let e = 0; e < toLay; e++) {
         const ang = (e / Math.max(1, toLay)) * Math.PI * 2 + rng.range(-0.35, 0.35);
         const rawX = boss.x + Math.cos(ang) * 28;
@@ -1787,45 +2003,75 @@ function stepHyperCrystal(state: SimState, boss: EnemyEntity, rng: SeededRng): v
     }
     orb.aimAngle = Math.atan2(player.y - orb.y, player.x - orb.x);
 
-    // Expanded crystals fire 7-way laser rings to flush player out of cover!
-    if (expanding && ext.hyperCrystalExpandTicks === 24 && k % 2 === 0) {
-      for (let ray = 0; ray < 7; ray++) {
-        const rayAng = orb.aimAngle + (ray / 7) * Math.PI * 2;
-        fireBossProjectile(state, 'hyper_crystal', {
-          kind: 'enemy_laser',
-          x: orb.x + Math.cos(rayAng) * 10,
-          y: orb.y + Math.sin(rayAng) * 10,
-          angle: rayAng,
-          speed: 13,
-          damage: 4,
-          radius: 4,
-          lifeTicks: 18,
-          sprite: 'sprEnemyLaser',
-          sound: ray === 0 ? 'sndLaser' : undefined,
-        });
+    // Expanded crystals clearly telegraph for 14 ticks (aiState='tell' + sightlines) before firing 7-way laser rings!
+    if (expanding && ext.hyperCrystalExpandTicks === 36 && k % 2 === 0) {
+      orb.aiState = 'tell';
+      orb.aiTimer = 14;
+      emitEvent(state, {
+        type: 'particle',
+        kind: 'spark',
+        x: orb.x,
+        y: orb.y,
+        vx: 0,
+        vy: 0,
+        color: isCursed ? '#d470ff' : '#ff66cc',
+        size: 6,
+        life: 8,
+      });
+    } else if (expanding && orb.aiState === 'tell') {
+      orb.aiTimer -= 1;
+      if (orb.aiTimer <= 0) {
+        orb.aiState = 'fire';
+        orb.aiTimer = 8;
+        for (let ray = 0; ray < 7; ray++) {
+          const rayAng = orb.aimAngle + (ray / 7) * Math.PI * 2;
+          fireBossProjectile(state, 'hyper_crystal', {
+            kind: 'enemy_laser',
+            x: orb.x + Math.cos(rayAng) * 10,
+            y: orb.y + Math.sin(rayAng) * 10,
+            angle: rayAng,
+            speed: 13,
+            damage: 4,
+            radius: 4,
+            lifeTicks: 18,
+            sprite: 'sprEnemyLaser',
+            sound: ray === 0 ? 'sndLaser' : undefined,
+          });
+        }
       }
+    } else if (!expanding && orb.aiState === 'tell') {
+      orb.aiState = 'idle';
+      orb.aiTimer = 0;
     }
   }
 
-  // Hyper Crystal's own 4-laser volley when player is in LOS
-  if (boss.attackCooldown <= 0 && hasLos) {
-    boss.aiState = 'fire';
-    for (let l = 0; l < 4; l++) {
-      const spread = (l - 1.5) * 0.14;
-      fireBossProjectile(state, 'hyper_crystal', {
-        kind: 'enemy_laser',
-        x: boss.x + Math.cos(toPlayer + spread) * 20,
-        y: boss.y + Math.sin(toPlayer + spread) * 20,
-        angle: toPlayer + spread,
-        speed: 14,
-        damage: 4,
-        radius: 5,
-        lifeTicks: 22,
-        sprite: 'sprEnemyLaser',
-        sound: l === 0 ? 'sndHyperCrystalRelease' : undefined,
-      });
+  // Hyper Crystal's own 4-laser volley with crisp 14-tick sightline telegraph before firing!
+  if (boss.aiState === 'tell') {
+    if (boss.aiTimer <= 0) {
+      boss.aiState = 'fire';
+      boss.aiTimer = 10;
+      for (let l = 0; l < 4; l++) {
+        const spread = (l - 1.5) * 0.14;
+        fireBossProjectile(state, 'hyper_crystal', {
+          kind: 'enemy_laser',
+          x: boss.x + Math.cos(boss.aimAngle + spread) * 20,
+          y: boss.y + Math.sin(boss.aimAngle + spread) * 20,
+          angle: boss.aimAngle + spread,
+          speed: 14,
+          damage: 4,
+          radius: 5,
+          lifeTicks: 22,
+          sprite: 'sprEnemyLaser',
+          sound: l === 0 ? 'sndHyperCrystalRelease' : undefined,
+        });
+      }
+      boss.attackCooldown = 44;
     }
-    boss.attackCooldown = 48;
+  } else if (boss.attackCooldown <= 0 && hasLos) {
+    boss.aiState = 'tell';
+    boss.aiTimer = 14;
+    boss.aimAngle = toPlayer;
+    emitEvent(state, { type: 'sfx', sound: 'sndHyperCrystalRelease', x: boss.x, y: boss.y, volume: 0.45 });
   } else if (boss.aiTimer <= 0) {
     boss.aiState = expanding ? 'expand' : 'orbit';
     boss.aiTimer = 30;
@@ -1919,7 +2165,14 @@ function stepTechnomancer(state: SimState, boss: EnemyEntity, rng: SeededRng): v
     return;
   }
 
-  boss.aiState = 'active';
+  if (boss.aiTimer > 0 && (boss.aiState === 'fire_turrets' || boss.aiState === 'fire_necro')) {
+    boss.aiTimer -= 1;
+    if (boss.aiTimer <= 0) {
+      boss.aiState = 'active';
+    }
+  } else {
+    boss.aiState = 'active';
+  }
   if (boss.attackCooldown > 0) {
     boss.attackCooldown -= 1;
     return;
@@ -1928,6 +2181,7 @@ function stepTechnomancer(state: SimState, boss: EnemyEntity, rng: SeededRng): v
   // Active station alternates: (0) Turret Summon wave (3-5 turrets) <-> (1) Necro Revive Beam!
   if (ext.technoPhaseToggle % 2 === 0) {
     boss.aiState = 'fire_turrets';
+    boss.aiTimer = 14;
     const existingTurrets = state.enemies.filter((e) => e.defId === 'turret' && e.hp > 0).length;
     const desired = Math.max(0, Math.min(rng.int(3, 5), 10 - existingTurrets));
     for (let t = 0; t < desired; t++) {
@@ -1940,6 +2194,7 @@ function stepTechnomancer(state: SimState, boss: EnemyEntity, rng: SeededRng): v
     boss.attackCooldown = 84;
   } else {
     boss.aiState = 'fire_necro';
+    boss.aiTimer = 14;
     const liveRevives = state.props.filter((p) => p.kind === 'necro_revive_area').length;
     const revCount = Math.max(0, Math.min(3, 6 - liveRevives));
     let spawnedZones = 0;
@@ -2033,7 +2288,7 @@ export function wakeCaptain(state: SimState, boss: EnemyEntity, rng: SeededRng):
 
   const meta = BOSS_META.captain;
   boss.aiState = 'dash_start';
-  boss.aiTimer = 14;
+  boss.aiTimer = 16;
   boss.aiPhase = 0;
   boss.contactDamage = ENEMIES.captain?.contactDamage ?? 6;
   boss.aimAngle = Math.atan2(state.player.y - boss.y, state.player.x - boss.x);
@@ -2108,10 +2363,36 @@ function stepCaptain(state: SimState, boss: EnemyEntity, rng: SeededRng): void {
   boss.aiTimer -= 1;
 
   // PHASE A: Chained wall-carving Fist Charges (11 px/tick + blue fire trails)
+  const distToPlayer = Math.hypot(dx, dy);
   if (boss.aiState === 'dash_start') {
-    boss.aimAngle = toPlayer;
+    // Never blind-charge from off-screen (> 190px): warp closer to visible arena engagement range first!
+    if (distToPlayer > 190 && boss.aiTimer >= 12) {
+      boss.aiState = 'warp_out';
+      boss.aiTimer = 10;
+      boss.invulnerable = true;
+      boss.contactDamage = 0;
+      emitEvent(state, { type: 'sfx', sound: 'sndPortalOpen', x: boss.x, y: boss.y });
+      return;
+    }
+    // Track player during early wind-up, then lock aim vector for final 5 ticks so perpendicular dodge works cleanly!
+    if (boss.aiTimer > 5) {
+      boss.aimAngle = toPlayer;
+    }
     boss.contactDamage = 6;
     moveBossBody(state, boss, 0, 0);
+    if (boss.aiTimer % 3 === 0) {
+      emitEvent(state, {
+        type: 'particle',
+        kind: 'spark',
+        x: boss.x + Math.cos(boss.aimAngle) * 10,
+        y: boss.y + Math.sin(boss.aimAngle) * 10,
+        vx: -Math.cos(boss.aimAngle) * 1.2 + rng.range(-0.6, 0.6),
+        vy: -Math.sin(boss.aimAngle) * 1.2 + rng.range(-0.6, 0.6),
+        color: '#66c2ff',
+        size: 3,
+        life: 6,
+      });
+    }
     if (boss.aiTimer <= 0) {
       boss.aiState = 'dash';
       boss.aiTimer = 18;
@@ -2170,10 +2451,13 @@ function stepCaptain(state: SimState, boss: EnemyEntity, rng: SeededRng): void {
     if (boss.aiTimer <= 0 || res.hitWall) {
       boss.contactDamage = 6;
       const chainsDone = boss.aiPhase;
-      if (chainsDone < 2 && boss.hp <= boss.maxHp * 0.8) {
+      const postDist = Math.hypot(player.x - boss.x, player.y - boss.y);
+      if (chainsDone < 2 && boss.hp <= boss.maxHp * 0.8 && postDist <= 190) {
         boss.aiPhase += 1;
         boss.aiState = 'dash_start';
-        boss.aiTimer = 11;
+        boss.aiTimer = 14;
+        boss.aimAngle = Math.atan2(player.y - boss.y, player.x - boss.x);
+        emitEvent(state, { type: 'sfx', sound: 'sndLastPattern2', x: boss.x, y: boss.y, volume: 0.55 });
       } else {
         boss.aiState = 'dash_end';
         boss.aiTimer = 10;
@@ -2194,12 +2478,27 @@ function stepCaptain(state: SimState, boss: EnemyEntity, rng: SeededRng): void {
     return;
   }
 
-  // PHASE B: Teleport + slow homing melee-deflectable sprLastBall (explodes into 12-bullet ring)
+  // PHASE B: Teleport to fair on-screen range (105..160px) + slow homing melee-deflectable sprLastBall
   if (boss.aiState === 'warp_out') {
     boss.invulnerable = true;
     boss.contactDamage = 0;
     if (boss.aiTimer <= 0) {
-      const spot = findSafeFloorSpot(state, rng, 112, boss.radius, 18, false);
+      let spot: { x: number; y: number } | null = null;
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const ang = rng.range(0, Math.PI * 2);
+        const rad = rng.range(108, 158);
+        const cx = player.x + Math.cos(ang) * rad;
+        const cy = player.y + Math.sin(ang) * rad;
+        const cand = findNearestFloor(state.map, cx, cy, 6);
+        const d = Math.hypot(cand.x - player.x, cand.y - player.y);
+        if (d >= 96 && d <= 172 && !isWorldSolid(state.map, cand.x, cand.y)) {
+          spot = cand;
+          break;
+        }
+      }
+      if (!spot) {
+        spot = findSafeFloorSpot(state, rng, 108, boss.radius, 18, false);
+      }
       boss.x = spot.x;
       boss.y = spot.y;
       boss.prevX = spot.x;
@@ -2291,9 +2590,17 @@ function stepCaptain(state: SimState, boss: EnemyEntity, rng: SeededRng): void {
   }
 
   if (boss.aiTimer <= 0) {
-    boss.aiState = 'dash_start';
-    boss.aiTimer = 14;
-    boss.aiPhase = 0;
+    if (distToPlayer > 190) {
+      boss.aiState = 'warp_out';
+      boss.aiTimer = 10;
+      boss.invulnerable = true;
+      boss.contactDamage = 0;
+      emitEvent(state, { type: 'sfx', sound: 'sndPortalOpen', x: boss.x, y: boss.y });
+    } else {
+      boss.aiState = 'dash_start';
+      boss.aiTimer = 16;
+      boss.aiPhase = 0;
+    }
   }
 }
 
@@ -2568,12 +2875,14 @@ export function handleBossDeath(
 
       emitEvent(state, { type: 'sfx', sound: 'sndLilHunterDeath', x: safe.x, y: safe.y });
       emitEvent(state, { type: 'sfx', sound: 'sndLilHunterFly', x: safe.x, y: safe.y });
-      spawnExplosion(state, safe.x, safe.y, 36, 20, 'neutral', rng, {
+      // Initial jetpack-rupture puff clears bullets without unfair frame-0 melee-kill self-damage;
+      // the spinning death_spiral wall-bounces and final detonation remain 100% lethal!
+      spawnExplosion(state, safe.x, safe.y, 28, 16, 'neutral', rng, {
         carveWalls: true,
         clearsProjectiles: true,
         isFire: true,
-        selfDamage: true,
-        sound: 'sndExplosionL',
+        selfDamage: false,
+        sound: 'sndExplosionS',
         cause: "LIL' HUNTER",
         killerSprite: 'sprLilHunter',
       });

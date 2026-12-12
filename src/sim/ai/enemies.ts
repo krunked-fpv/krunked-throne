@@ -434,7 +434,12 @@ function stepIdlePatrol(
 ): void {
   const rt = getAreaRuntime(state);
   const guardSpawnLos = rt.areaTicks < SPAWN_PATROL_GRACE_TICKS;
-  const minSpawnDist = state.areaCode === '1-1' && getEffectiveLoop(state) === 0 ? 140 : 112;
+  const minSpawnDist =
+    (state.areaCode === '1-1' && getEffectiveLoop(state) === 0) ||
+    state.areaCode === '1-?' ||
+    state.areaCode === 'hq-2'
+      ? 140
+      : 112;
   const startX = e.x;
   const startY = e.y;
   const hadSpawnLos =
@@ -2221,6 +2226,10 @@ function stepHostileEnemy(
     // CAVES / CURSED CAVES: laser_crystal, lightning_crystal & cursed_laser_crystal (teleports + 4-laser!)
     // ------------------------------------------------------------------------
     case 'laser_crystal': {
+      // Orbiters owned by Hyper Crystal are driven exclusively by stepHyperCrystal (prevents double-ticking their 14t laser tell!)
+      if (getExtendedAreaRuntime(state).hyperCrystalOrbIds.includes(e.id)) {
+        break;
+      }
       const isLightning = e.defId === 'lightning_crystal';
       const isCursed = e.defId === 'cursed_laser_crystal';
       if (isCursed && state.tick % 5 === 0) {
@@ -3393,7 +3402,39 @@ function stepHostileEnemy(
         }
       };
 
-      if (e.aiState === 'drive') {
+      if (e.aiState === 'arrive') {
+        e.contactDamage = 0;
+        if (e.aiTimer > 18 && (e.hurtFlashTicks > 0 || (rt.areaTicks >= 30 && dist < 136))) {
+          e.aiTimer = 18;
+        }
+        e.aiTimer -= 1;
+        if (e.aiTimer > 6) {
+          e.aimAngle = toPlayer;
+          e.facing = Math.cos(toPlayer) >= 0 ? 1 : -1;
+        }
+        moveEnemy(state, e, 0, 0, { noSep: true });
+        if (e.aiTimer % 3 === 0) {
+          const ang = rng.range(0, Math.PI * 2);
+          emitEvent(state, {
+            type: 'particle',
+            kind: 'spark',
+            x: e.x + Math.cos(ang) * 14,
+            y: e.y + Math.sin(ang) * 14,
+            vx: -Math.cos(ang) * 1.1,
+            vy: -Math.sin(ang) * 1.1,
+            color: '#5ecbff',
+            size: 3,
+            life: 7,
+          });
+        }
+        if (e.aiTimer <= 0) {
+          e.aiState = 'drive';
+          e.aiTimer = 34;
+          e.contactDamage = def.contactDamage;
+          emitEvent(state, { type: 'sfx', sound: 'sndVanWarning', x: e.x, y: e.y });
+          emitEvent(state, { type: 'shake', trauma: 0.22 });
+        }
+      } else if (e.aiState === 'drive') {
         e.aiTimer -= 1;
         moveEnemy(
           state,
@@ -3708,21 +3749,41 @@ function stepHostileEnemy(
     // OASIS: bonefish (wall-bounce pack swim, circles player, 0 pickups!)
     // ------------------------------------------------------------------------
     case 'bonefish': {
-      const aw = evaluateAwareness(state, e, rng, 220, 90);
-      if (Math.hypot(e.targetX, e.targetY) < 0.2) {
-        const ang = rng.range(0, Math.PI * 2);
-        e.targetX = Math.cos(ang);
-        e.targetY = Math.sin(ang);
+      const aw = evaluateAwareness(state, e, rng, 210, 56);
+      if (e.aiState === 'alert') {
+        e.facing = dx >= 0 ? 1 : -1;
+        e.aimAngle = toPlayer;
+        e.aiTimer -= 1;
+        moveEnemy(state, e, 0, 0);
+        if (e.aiTimer <= 0) {
+          e.aiState = 'idle';
+          const steer = toPlayer + (e.aiPhase % 2 === 0 ? 0.45 : -0.45);
+          e.targetX = Math.cos(steer);
+          e.targetY = Math.sin(steer);
+          e.aiTimer = rng.int(16, 28);
+          e.aiPhase += 1;
+        }
+        break;
+      }
+      if (!aw.alerted) {
+        stepIdlePatrol(state, e, aw.mem, def.moveSpeed * 0.55, rng);
+        break;
+      }
+      const dirMag = Math.hypot(e.targetX, e.targetY);
+      if (dirMag < 0.2 || dirMag > 1.5) {
+        const steer = toPlayer + (e.aiPhase % 2 === 0 ? 0.45 : -0.45);
+        e.targetX = Math.cos(steer);
+        e.targetY = Math.sin(steer);
       }
       e.aiTimer -= 1;
-      if (aw.alerted && e.aiTimer <= 0) {
+      if (e.aiTimer <= 0) {
         const steer = toPlayer + (e.aiPhase % 2 === 0 ? 0.45 : -0.45);
         e.targetX = Math.cos(steer);
         e.targetY = Math.sin(steer);
         e.aiTimer = rng.int(16, 28);
         e.aiPhase += 1;
       }
-      const swimSpd = aw.alerted ? def.moveSpeed : def.moveSpeed * 0.55;
+      const swimSpd = def.moveSpeed;
       const mv = moveEnemy(state, e, e.targetX * swimSpd, e.targetY * swimSpd);
       if (mv.hitX) e.targetX = -e.targetX;
       if (mv.hitY) e.targetY = -e.targetY;
@@ -4148,7 +4209,8 @@ function stepProps(state: SimState, rng: SeededRng, startEventIdx: number): void
           (c) => Math.hypot(c.x - ex, c.y - ey) <= c.radius + 10,
         );
         const spawnId = inGas ? 'toxic_ballguy' : 'ballguy';
-        const hatchCount = rng.int(2, 3);
+        const existingBallguys = countByDefId(state, 'ballguy') + countByDefId(state, 'toxic_ballguy');
+        const hatchCount = Math.max(0, Math.min(rng.int(2, 3), 8 - existingBallguys));
         for (let k = 0; k < hatchCount; k++) {
           const ang = (k / hatchCount) * Math.PI * 2 + rng.range(-0.3, 0.3);
           const child = createEnemyEntity(
@@ -4157,6 +4219,7 @@ function stepProps(state: SimState, rng: SeededRng, startEventIdx: number): void
             ex + Math.cos(ang) * 10,
             ey + Math.sin(ang) * 10,
             rng,
+            { isBossSummon: true },
           );
           const cm = getEnemyMemory(state, child);
           cm.alerted = true;

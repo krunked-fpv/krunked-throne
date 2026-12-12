@@ -286,7 +286,7 @@ const ACTIVE_AI_STATES = new Set([
   'ambush',
   'lunge',
 ]);
-const TELEGRAPH_AI_STATES = new Set(['tell', 'aim', 'charge', 'windup']);
+const TELEGRAPH_AI_STATES = new Set(['tell', 'aim', 'charge', 'windup', 'dash_start', 'arrive']);
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
@@ -2989,11 +2989,30 @@ export class GameRenderer {
       drawOvalAt(ex, ey + Math.min(9, Math.round(e.radius * 0.6)), rx, ry);
 
       if (e.bossId === 'lil_hunter' && e.elevated) {
+        const isDiving = e.aiState === 'slam' || e.aiState === 'arrive_slam';
+        const tx = isDiving && e.targetX ? this.snapCoord(e.targetX, pixelSnap, activeScale) : ex;
+        const ty = isDiving && e.targetY ? this.snapCoord(e.targetY, pixelSnap, activeScale) : ey;
         ctx.save();
-        const ringPulse = Math.round(10 + Math.sin(this.renderTimeSec * 22) * 3);
-        ctx.fillStyle = 'rgba(255, 72, 82, 0.85)';
-        ctx.translate(ex, ey + 4);
-        drawPixelRing(ctx, 0, 0, ringPulse, 1, 4, Math.floor(this.renderTimeSec * 12));
+        if (isDiving) {
+          // Crisp contracting 1x crimson landing reticle locked 100% to touchdown spot (0px drift!)
+          const progress = Math.max(0, Math.min(1, 1 - elev / 64));
+          const outerR = Math.max(9, Math.round(20 - progress * 10));
+          const urgent = e.aiTimer <= 6;
+          ctx.translate(tx, ty + 4);
+          ctx.fillStyle = urgent && (state.tick & 1) === 0 ? '#ffe066' : 'rgba(255, 62, 72, 0.92)';
+          drawPixelRing(ctx, 0, 0, outerR, 1, 0, 0);
+          ctx.fillStyle = 'rgba(255, 160, 120, 0.85)';
+          drawPixelRing(ctx, 0, 0, Math.max(4, outerR - 4), 1, 4, Math.floor(this.renderTimeSec * 14));
+          // 1px crosshair impact ticks at center
+          ctx.fillStyle = urgent ? '#ffffff' : '#ff4852';
+          ctx.fillRect(-3, 0, 7, 1);
+          ctx.fillRect(0, -3, 1, 7);
+        } else {
+          const ringPulse = Math.round(10 + Math.sin(this.renderTimeSec * 22) * 3);
+          ctx.fillStyle = 'rgba(255, 72, 82, 0.85)';
+          ctx.translate(tx, ty + 4);
+          drawPixelRing(ctx, 0, 0, ringPulse, 1, 4, Math.floor(this.renderTimeSec * 12));
+        }
         ctx.restore();
         ctx.fillStyle = 'rgba(0, 0, 0, 0.40)';
       }
@@ -4256,15 +4275,23 @@ export class GameRenderer {
         sprName = 'sprTechnoMancerAppear';
       } else if (enemy.aiState === 'disappear' && this.sprites.hasSprite('sprTechnoMancerDisappear')) {
         sprName = 'sprTechnoMancerDisappear';
-      } else if ((enemy.aiState === 'fire2' || enemy.aiState === 'revive') && this.sprites.hasSprite('sprTechnoMancerFire2')) {
+      } else if (
+        (enemy.aiState === 'fire2' || enemy.aiState === 'revive' || enemy.aiState === 'fire_necro') &&
+        this.sprites.hasSprite('sprTechnoMancerFire2')
+      ) {
         sprName = 'sprTechnoMancerFire2';
-      } else if (enemy.aiState === 'fire' && this.sprites.hasSprite('sprTechnoMancerFire1')) {
+      } else if (
+        (enemy.aiState === 'fire' || enemy.aiState === 'fire_turrets') &&
+        this.sprites.hasSprite('sprTechnoMancerFire1')
+      ) {
         sprName = 'sprTechnoMancerFire1';
       } else if (enemy.aiState === 'tell' && this.sprites.hasSprite('sprTechnoMancerActivate')) {
         sprName = 'sprTechnoMancerActivate';
       } else {
         sprName = 'sprTechnoMancer';
       }
+    } else if (enemy.defId === 'idpd_van' && enemy.aiState === 'arrive' && this.sprites.hasSprite('sprVanPortalStart')) {
+      sprName = 'sprVanPortalStart';
     } else if (enemy.bossId === 'mom' && enemy.aiState === 'dying' && this.sprites.hasSprite('sprFrogQueenDying')) {
       sprName = 'sprFrogQueenDying';
     } else if (enemy.defId === 'assassin' && enemy.aiState === 'feign' && this.sprites.hasSprite('sprMeleeFake')) {
@@ -4464,10 +4491,22 @@ export class GameRenderer {
       enemy.defId === 'hyper_crystal' ||
       enemy.defId === 'lightning_crystal';
     if (TELEGRAPH_AI_STATES.has(enemy.aiState)) {
-      if (isSniperOrCrystal) {
-        const rayDist = raycastWallDistance(map, ex, drawY, enemy.aimAngle, 230);
-        const endX = ex + Math.cos(enemy.aimAngle) * rayDist;
-        const endY = drawY + Math.sin(enemy.aimAngle) * rayDist;
+      if (enemy.defId === 'idpd_van' && enemy.aiState === 'arrive') {
+        // Pulsing cobalt 1x IDPD Van arrival portal ring + directional drive sightline!
+        const urgent = enemy.aiTimer <= 12;
+        const ringR = Math.round(16 + Math.sin(this.renderTimeSec * 24) * 3);
+        const rayDist = raycastWallDistance(map, ex, drawY, enemy.aimAngle, 128);
+        ctx.save();
+        ctx.fillStyle = urgent && (tick & 1) === 0 ? '#d8f4ff' : '#4ca6ff';
+        drawPixelRing(ctx, ex, drawY, ringR, 1, 4, Math.floor(this.renderTimeSec * 14));
+        ctx.fillStyle = urgent ? '#9ce0ff' : '#4ca6ff';
+        for (let d = 12; d < rayDist; d += 7) {
+          const rx = Math.round(ex + Math.cos(enemy.aimAngle) * d);
+          const ry = Math.round(drawY + Math.sin(enemy.aimAngle) * d);
+          ctx.fillRect(rx, ry, 2, 2);
+        }
+        ctx.restore();
+      } else if (isSniperOrCrystal) {
         const urgent = enemy.aiTimer <= 10;
         const isCursedCrystal =
           enemy.defId === 'cursed_laser_crystal' ||
@@ -4481,16 +4520,47 @@ export class GameRenderer {
                 ? (urgent ? '#ff96e0' : '#ff3ec8')
                 : (urgent ? '#ff7840' : '#e83e18');
 
-        // Razor-sharp 1px Nuclear Throne sniper sightline matching 06_scrapyard_3_3.png (zero blurry outer glow!)
+        // Hyper Crystal draws its 4-laser fan; expanded Laser Crystal orbiters draw their 7-way laser ring!
+        const rayAngles: number[] = [];
+        if (enemy.defId === 'hyper_crystal') {
+          for (let l = 0; l < 4; l++) {
+            rayAngles.push(enemy.aimAngle + (l - 1.5) * 0.14);
+          }
+        } else if (
+          (enemy.defId === 'laser_crystal' || enemy.defId === 'cursed_laser_crystal') &&
+          map.loop >= 1 &&
+          (map.areaCode === '4-1' || map.areaCode === '4-?') &&
+          enemy.aiTimer <= 14
+        ) {
+          for (let r = 0; r < 7; r++) {
+            rayAngles.push(enemy.aimAngle + (r / 7) * Math.PI * 2);
+          }
+        } else {
+          rayAngles.push(enemy.aimAngle);
+        }
+
+        // Razor-sharp 1px Nuclear Throne sniper/crystal sightlines (zero blurry outer glow!)
         ctx.save();
-        ctx.fillStyle = lineColor;
-        drawPixelLine(ctx, ex, drawY, endX, endY, 1);
-        const ixEnd = Math.round(endX);
-        const iyEnd = Math.round(endY);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(ixEnd, iyEnd, 1, 1);
+        for (let rIdx = 0; rIdx < rayAngles.length; rIdx++) {
+          const rAng = rayAngles[rIdx]!;
+          const rayDist = raycastWallDistance(map, ex, drawY, rAng, 230);
+          const endX = ex + Math.cos(rAng) * rayDist;
+          const endY = drawY + Math.sin(rAng) * rayDist;
+          ctx.fillStyle = lineColor;
+          drawPixelLine(ctx, ex, drawY, endX, endY, 1);
+          const ixEnd = Math.round(endX);
+          const iyEnd = Math.round(endY);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(ixEnd, iyEnd, 1, 1);
+          if (urgent && (tick & 1) === 0) {
+            ctx.fillStyle = lineColor;
+            ctx.fillRect(ixEnd - 2, iyEnd, 1, 1);
+            ctx.fillRect(ixEnd + 2, iyEnd, 1, 1);
+            ctx.fillRect(ixEnd, iyEnd - 2, 1, 1);
+            ctx.fillRect(ixEnd, iyEnd + 2, 1, 1);
+          }
+        }
         if (urgent && (tick & 1) === 0) {
-          // Urgent final-beat 1x lock-on reticle ticks at terminus and emitter origin
           const ixSrc = Math.round(ex);
           const iySrc = Math.round(drawY);
           ctx.fillStyle = '#ffffff';
@@ -4498,25 +4568,35 @@ export class GameRenderer {
           ctx.fillRect(ixSrc + 2, iySrc, 1, 1);
           ctx.fillRect(ixSrc, iySrc - 2, 1, 1);
           ctx.fillRect(ixSrc, iySrc + 2, 1, 1);
-          ctx.fillStyle = lineColor;
-          ctx.fillRect(ixEnd - 2, iyEnd, 1, 1);
-          ctx.fillRect(ixEnd + 2, iyEnd, 1, 1);
-          ctx.fillRect(ixEnd, iyEnd - 2, 1, 1);
-          ctx.fillRect(ixEnd, iyEnd + 2, 1, 1);
         }
         ctx.restore();
       } else if (enemy.bossId !== 'nuclear_throne') {
         const pulse = 0.5 + 0.5 * Math.sin(this.renderTimeSec * 32 + enemy.id);
         const urgent = enemy.aiTimer <= 8;
-        const isCharge = enemy.aiState === 'charge' || enemy.bossId === 'big_bandit' || enemy.defId === 'snowbot';
+        const isCaptainDash = enemy.bossId === 'captain' && enemy.aiState === 'dash_start';
+        const isBigDogSpin = enemy.bossId === 'big_dog' && enemy.aiState === 'tell';
+        const isCharge =
+          enemy.aiState === 'charge' ||
+          isCaptainDash ||
+          isBigDogSpin ||
+          enemy.bossId === 'big_bandit' ||
+          enemy.defId === 'snowbot';
         if (isCharge) {
-          const rayDist = raycastWallDistance(map, ex, drawY, enemy.aimAngle, 96);
+          const maxRay = isCaptainDash || enemy.bossId === 'big_bandit' ? 132 : 96;
+          const rayDist = raycastWallDistance(map, ex, drawY, enemy.aimAngle, maxRay);
           ctx.save();
-          ctx.fillStyle = urgent ? '#ff9668' : '#ff5238';
+          ctx.fillStyle = isCaptainDash
+            ? (urgent ? '#c8f0ff' : '#5ecbff')
+            : isBigDogSpin
+              ? (urgent ? '#ffe066' : '#ff9838')
+              : (urgent ? '#ff9668' : '#ff5238');
           for (let d = 6; d < rayDist; d += 6) {
             const dx = Math.round(ex + Math.cos(enemy.aimAngle) * d);
             const dy = Math.round(drawY + Math.sin(enemy.aimAngle) * d);
             ctx.fillRect(dx, dy, 2, 1);
+          }
+          if (isBigDogSpin) {
+            drawPixelRing(ctx, ex, drawY, Math.round(enemy.radius + 4 + pulse * 4), 1, 4, tick);
           }
           ctx.restore();
         }
@@ -4526,7 +4606,13 @@ export class GameRenderer {
         const gy = Math.round(drawY + Math.sin(enemy.aimAngle) * muzzleDist);
         const isVenom = enemy.defId === 'scorpion' || enemy.defId === 'gold_scorpion';
         const isGuardian = enemy.defId === 'guardian' || enemy.defId === 'explo_guardian';
-        const glintCol = isVenom ? '#8cff52' : isGuardian ? '#52ff94' : '#ffe047';
+        const glintCol = isCaptainDash
+          ? '#7cd4ff'
+          : isVenom
+            ? '#8cff52'
+            : isGuardian
+              ? '#52ff94'
+              : '#ffe047';
         const armLen = Math.round(3 + pulse * 2 + (urgent ? 1 : 0));
         ctx.save();
         ctx.fillStyle = '#0c0812';
@@ -4535,7 +4621,7 @@ export class GameRenderer {
         ctx.fillStyle = glintCol;
         ctx.fillRect(gx - armLen, gy, armLen * 2 + 1, 1);
         ctx.fillRect(gx, gy - armLen, 1, armLen * 2 + 1);
-        if (urgent || isVenom) {
+        if (urgent || isVenom || isCaptainDash) {
           ctx.fillRect(gx - 2, gy - 2, 1, 1);
           ctx.fillRect(gx + 2, gy - 2, 1, 1);
           ctx.fillRect(gx - 2, gy + 2, 1, 1);
@@ -6539,7 +6625,7 @@ export class GameRenderer {
   ): void {
     if (!state.player.alive || state.phase !== 'playing') return;
     let nearest: PickupEntity | null = null;
-    let bestDistSq = 28 * 28;
+    let bestDistSq = 34 * 34;
     for (let i = 0; i < state.pickups.length; i++) {
       const pk = state.pickups[i]!;
       if (pk.kind !== 'weapon' || !pk.weaponId) continue;
@@ -6569,9 +6655,9 @@ export class GameRenderer {
     const px = Math.round(clampedCenterX - pillW * 0.5);
     const py = Math.max(Math.round(viewTop + 42), Math.round(nearest.y + 8));
     ctx.save();
-    ctx.fillStyle = 'rgba(10, 8, 16, 0.82)';
+    ctx.fillStyle = 'rgba(10, 8, 16, 0.88)';
     ctx.fillRect(px, py, pillW, pillH);
-    const borderCol = nearest.cursed ? '#c94aff' : '#78708a';
+    const borderCol = nearest.cursed ? '#c94aff' : nearest.value > 0 ? '#ffd84a' : '#b2acc8';
     ctx.fillStyle = borderCol;
     ctx.fillRect(px, py, pillW, 1);
     ctx.fillRect(px, py + pillH - 1, pillW, 1);

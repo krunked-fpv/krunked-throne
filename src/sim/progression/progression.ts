@@ -516,6 +516,71 @@ function findRiskRewardChestSpot(
   return findNearestFloor(map, avoidX + 64, avoidY, 16);
 }
 
+const CHEST_EXCLUDED_STARTERS: ReadonlySet<string> = new Set([
+  'rusty_revolver',
+  'revolver',
+  'rogue_rifle',
+  'chicken_sword',
+]);
+
+function getHeldWeaponIds(player: PlayerState): Set<string> {
+  const held = new Set<string>();
+  for (let s = 0; s < 2; s++) {
+    const sl = player.weapons[s];
+    if (sl) held.add(sl.weaponId);
+  }
+  return held;
+}
+
+function pickWeightedTierWeapon(
+  pool: ReadonlyArray<ReturnType<typeof getWeaponDef>>,
+  rng: SeededRng,
+  heldIds: ReadonlySet<string>,
+  excludeStarters: boolean,
+): ReturnType<typeof getWeaponDef> | null {
+  if (pool.length === 0) return null;
+  let candidates = excludeStarters
+    ? pool.filter((w) => !CHEST_EXCLUDED_STARTERS.has(w.id))
+    : [...pool];
+  if (candidates.length === 0) candidates = [...pool];
+
+  const nonDup = candidates.filter((w) => !heldIds.has(w.id));
+  if (nonDup.length > 0) candidates = nonDup;
+
+  // Group by tier and weight quadratically toward top tiers so sparse Tier 9-11 powerhouses shine!
+  const byTier = new Map<number, Array<ReturnType<typeof getWeaponDef>>>();
+  let lowestTier = Infinity;
+  for (let i = 0; i < candidates.length; i++) {
+    const w = candidates[i]!;
+    if (w.tier < lowestTier) lowestTier = w.tier;
+    let list = byTier.get(w.tier);
+    if (!list) {
+      list = [];
+      byTier.set(w.tier, list);
+    }
+    list.push(w);
+  }
+  const tiers = [...byTier.keys()].sort((a, b) => a - b);
+  let totalWeight = 0;
+  const weights: number[] = [];
+  for (let i = 0; i < tiers.length; i++) {
+    const t = tiers[i]!;
+    const w = (t - lowestTier + 1) * (t - lowestTier + 1);
+    weights.push(w);
+    totalWeight += w;
+  }
+  let roll = rng.range(0, totalWeight);
+  let chosenTier = tiers[tiers.length - 1]!;
+  for (let i = 0; i < tiers.length; i++) {
+    roll -= weights[i]!;
+    if (roll <= 0) {
+      chosenTier = tiers[i]!;
+      break;
+    }
+  }
+  return rng.pick(byTier.get(chosenTier)!);
+}
+
 interface RollWeaponOptions {
   forceCursed?: boolean;
   minTierOverride?: number;
@@ -532,6 +597,7 @@ function rollTierWeapon(
   const areaDef = getAreaDef(state.areaCode);
   const player = state.player;
   const robotBonus = player.mutant === 'robot' ? 1 : 0;
+  const heldIds = getHeldWeaponIds(player);
 
   // Gun Gun rare drop: Crown of Guns + L1 1-2+ (or L2+)
   const gunGunEligible =
@@ -544,8 +610,14 @@ function rollTierWeapon(
 
   const diffScore = (state.difficulty ?? 1) + (opts.difficultyBonus ?? 0);
   const baseTier = Math.max(areaDef.weaponTierBase + state.loop * 4, Math.min(12, diffScore));
-  const maxTier = Math.min(12, Math.max(1, baseTier + robotBonus + bonusTier));
-  let minTier = opts.minTierOverride !== undefined ? Math.min(maxTier, opts.minTierOverride) : Math.max(0, maxTier - 4);
+  // Cap effective maxTier to highest populated standard tier (Tier 11) so Palace chests don't waste a slot on empty Tier 12
+  const maxTier = Math.min(11, Math.max(1, baseTier + robotBonus + bonusTier));
+  let minTier =
+    opts.minTierOverride !== undefined
+      ? Math.min(maxTier, opts.minTierOverride)
+      : baseTier === 0
+        ? 0
+        : Math.max(1, maxTier - 2);
   if (player.mutant === 'robot' && hasUltra(player, 'robot_a')) {
     minTier = Math.min(maxTier, Math.max(minTier, 4));
   }
@@ -557,19 +629,19 @@ function rollTierWeapon(
 
   if (makeCursed) {
     // Authentic NT dynamic curse: bump max tier by +2 (or +5 on cursed_caves large chest) and tag any rolled weapon cursed!
-    const cursedMax = Math.min(12, maxTier + 2);
+    const cursedMax = Math.min(11, maxTier + 2);
     const cursedMin = Math.min(cursedMax, Math.max(minTier, maxTier - 1));
     const elevatedPool = getWeaponsByTier(cursedMin, cursedMax, false, { hardMode: Boolean(state.hardMode) });
-    if (elevatedPool.length > 0) {
-      const chosen = rng.pick(elevatedPool);
+    const chosen = pickWeightedTierWeapon(elevatedPool, rng, heldIds, true);
+    if (chosen) {
       return { weaponId: chosen.id, cursed: true };
     }
   }
 
   const pool = getWeaponsByTier(minTier, maxTier, false, { hardMode: Boolean(state.hardMode) });
-  if (pool.length === 0) return { weaponId: 'revolver', cursed: Boolean(opts.forceCursed) };
+  const chosen = pickWeightedTierWeapon(pool, rng, heldIds, true);
+  if (!chosen) return { weaponId: 'shotgun', cursed: Boolean(opts.forceCursed) };
 
-  const chosen = rng.pick(pool);
   return { weaponId: chosen.id, cursed: Boolean(opts.forceCursed) };
 }
 
@@ -655,6 +727,8 @@ function spawnRadOrLifeOrLoveCanister(
     });
     return;
   }
+  const areaDef = getAreaDef(state.areaCode);
+  const effDiff = Math.max(state.difficulty ?? 1, areaDef.weaponTierBase + 1);
   state.props.push({
     id: allocEntityId(state),
     kind: 'rad_canister',
@@ -667,7 +741,7 @@ function spawnRadOrLifeOrLoveCanister(
     opened: false,
     hurtFlashTicks: 0,
     sprite: 'sprRadChest',
-    radsStored: 11 + Math.max(1, Math.min(14, state.difficulty ?? 1)) + state.loop * 8,
+    radsStored: 12 + Math.max(0, effDiff - 1) * 2 + state.loop * 10,
   });
 }
 
@@ -1004,14 +1078,41 @@ export function openChest(state: SimState, prop: PropEntity, rng: SeededRng): bo
         color: '#ffe066',
       });
     } else {
+      // Prioritize carried ranged ammo pools (never waste the 2nd pack on an unequipped pool when holding 1 ranged + 1 melee!)
       const activeWep = getWeaponDef(player.weapons[player.activeSlot]?.weaponId ?? 'revolver');
       const secWep = player.weapons[1 - player.activeSlot]
         ? getWeaponDef(player.weapons[1 - player.activeSlot]!.weaponId)
         : null;
-      const t1: AmmoType =
-        activeWep.ammoType !== 'melee' ? activeWep.ammoType : rng.pick(NON_MELEE_AMMO_TYPES);
-      const t2: AmmoType =
-        secWep && secWep.ammoType !== 'melee' ? secWep.ammoType : rng.pick(NON_MELEE_AMMO_TYPES);
+      const carried: Array<Exclude<AmmoType, 'melee'>> = [];
+      if (activeWep.ammoType !== 'melee') carried.push(activeWep.ammoType);
+      if (secWep && secWep.ammoType !== 'melee' && !carried.includes(secWep.ammoType)) {
+        carried.push(secWep.ammoType);
+      }
+
+      let t1: AmmoType;
+      let t2: AmmoType;
+      if (carried.length === 0) {
+        t1 = rng.pick(NON_MELEE_AMMO_TYPES);
+        t2 = rng.pick(NON_MELEE_AMMO_TYPES);
+      } else if (carried.length === 1) {
+        t1 = carried[0]!;
+        t2 = carried[0]!;
+      } else {
+        const a0 = carried[0]!;
+        const a1 = carried[1]!;
+        const f0 = (player.ammo[a0] ?? 0) / Math.max(1, player.ammoMax[a0] ?? 1);
+        const f1 = (player.ammo[a1] ?? 0) / Math.max(1, player.ammoMax[a1] ?? 1);
+        if (f0 < 0.25 && f1 >= 0.6) {
+          t1 = a0;
+          t2 = a0;
+        } else if (f1 < 0.25 && f0 >= 0.6) {
+          t1 = a1;
+          t2 = a1;
+        } else {
+          t1 = a0;
+          t2 = a1;
+        }
+      }
       spawnPickup(state, 'ammo', prop.x, prop.y, { ammoType: t1, value: AMMO_PICKUP_AMOUNT[t1] }, rng);
       spawnPickup(state, 'ammo', prop.x, prop.y, { ammoType: t2, value: AMMO_PICKUP_AMOUNT[t2] }, rng);
     }
@@ -1109,12 +1210,14 @@ export function givePlayerWeapon(
     player.activeSlot = 1;
   }
 
-  // Only fresh unlooted weapons grant starter ammo (or +1 HP with Crown of Protection; +2 w/ Second Stomach)
+  // Only fresh unlooted weapons grant starter ammo (+1 full pack, authentic NT!) or +1 HP with Crown of Protection
   if (grantBonus) {
     if (state.crown === 'protection') {
       healPlayer(state, hasMutation(player, 'second_stomach') ? 2 : 1);
     } else if (def.ammoType !== 'melee') {
-      addAmmoToPool(state, def.ammoType, Math.max(2, Math.round(AMMO_PICKUP_AMOUNT[def.ammoType] * 0.5)));
+      // Grant 1 full pack (or at least 1 shot's worth for ultra-heavy weapons like Super Plasma Cannon)
+      const starterGrant = Math.max(AMMO_PICKUP_AMOUNT[def.ammoType], def.ammoCost);
+      addAmmoToPool(state, def.ammoType, starterGrant);
     }
   }
 

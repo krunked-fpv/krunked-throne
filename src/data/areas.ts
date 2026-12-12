@@ -47,7 +47,7 @@ export const AREAS: Record<AreaCode, AreaDef> = {
     ambienceTrack: 'amb/1',
     targetFloors: 265,
     walkerCount: 2,
-    enemyBudgetBase: 26,
+    enemyBudgetBase: 28,
     weaponTierBase: 0,
   },
   '1-2': {
@@ -270,7 +270,7 @@ export const AREAS: Record<AreaCode, AreaDef> = {
     ambienceTrack: 'amb/6',
     targetFloors: 330,
     walkerCount: 4,
-    enemyBudgetBase: 64,
+    enemyBudgetBase: 78,
     weaponTierBase: 10,
   },
   '7-1': {
@@ -290,7 +290,7 @@ export const AREAS: Record<AreaCode, AreaDef> = {
     ambienceTrack: 'amb/7',
     targetFloors: 375,
     walkerCount: 4,
-    enemyBudgetBase: 62,
+    enemyBudgetBase: 72,
     weaponTierBase: 11,
   },
   '7-2': {
@@ -310,7 +310,7 @@ export const AREAS: Record<AreaCode, AreaDef> = {
     ambienceTrack: 'amb/7',
     targetFloors: 405,
     walkerCount: 4,
-    enemyBudgetBase: 66,
+    enemyBudgetBase: 78,
     weaponTierBase: 12,
   },
   '7-3': {

@@ -266,7 +266,7 @@ export interface CreateEnemyOptions {
 }
 
 const MIN_SPAWN_NO_LOS_DIST = 118;
-const MIN_SPAWN_WITH_LOS_DIST = 236;
+const MIN_SPAWN_WITH_LOS_DIST = 244;
 const OPENER_MIN_SPAWN_NO_LOS_DIST = 152;
 const OPENER_MIN_SPAWN_WITH_LOS_DIST = 280;
 const DEFAULT_MIN_SPAWN_BFS = 8;
@@ -282,6 +282,20 @@ function getSpawnSafetyThresholds(state: SimState): {
       minNoLos: OPENER_MIN_SPAWN_NO_LOS_DIST,
       minWithLos: OPENER_MIN_SPAWN_WITH_LOS_DIST,
       minBfs: OPENER_MIN_SPAWN_BFS,
+    };
+  }
+  if (state.areaCode === '1-?') {
+    return {
+      minNoLos: 152,
+      minWithLos: 268,
+      minBfs: 11,
+    };
+  }
+  if (state.areaCode === 'hq-2') {
+    return {
+      minNoLos: 148,
+      minWithLos: 264,
+      minBfs: 10,
     };
   }
   return {
@@ -949,17 +963,33 @@ export function spawnIdpdWave(
 
   // On Loop 3+, IDPD Vans and squads are replaced by IDPD Freaks!
   if (opts.includeVan && effLoop < 3) {
-    const vanSpot = ensureSafeEntityPosition(state, baseSpot.x, baseSpot.y, 18, true);
+    const explicitAnchor = opts.anchorX !== undefined && opts.anchorY !== undefined;
+    const isAreaPop = getAreaRuntime(state).populatingArea;
+    const rawVanSpot = explicitAnchor
+      ? baseSpot
+      : findSafeFloorSpot(
+          state,
+          rng,
+          isAreaPop ? 188 : 156,
+          18,
+          16,
+          true,
+          isAreaPop ? 280 : 220,
+        );
+    const vanSpot = ensureSafeEntityPosition(state, rawVanSpot.x, rawVanSpot.y, 18, true);
     const van = createEnemyEntity(state, 'idpd_van', vanSpot.x, vanSpot.y, rng, {
-      initialAiState: 'drive',
+      initialAiState: explicitAnchor ? 'drive' : 'arrive',
       isBossSummon: opts.isBossSummon,
       carveIfTight: true,
     });
     const toPlayer = Math.atan2(state.player.y - van.y, state.player.x - van.x);
     van.aimAngle = toPlayer;
     van.facing = Math.cos(toPlayer) >= 0 ? 1 : -1;
-    van.aiTimer = 34;
+    van.aiTimer = explicitAnchor ? 34 : isAreaPop ? 76 : 22;
     van.aiPhase = 0;
+    if (!explicitAnchor) {
+      van.contactDamage = 0;
+    }
     spawned.push(van);
 
     emitEvent(state, {
@@ -1113,6 +1143,52 @@ function isPropSpotClear(
     if (dx * dx + dy * dy < req * req) return false;
   }
   return true;
+}
+
+function findOpenPropSpot(
+  state: SimState,
+  rng: SeededRng,
+  minDistFromPlayer: number,
+  wallClearance: number,
+  avoidExistingMinDist: number,
+): { x: number; y: number } {
+  const map = state.map;
+  const ts = map.tileSize || TILE_SIZE;
+  const px = state.player.x;
+  const py = state.player.y;
+  const minDistSq = minDistFromPlayer * minDistFromPlayer;
+  const existSq = avoidExistingMinDist * avoidExistingMinDist;
+
+  for (let attempt = 0; attempt < 120; attempt++) {
+    const tx = rng.int(2, map.width - 3);
+    const ty = rng.int(2, map.height - 3);
+    if (!isWalkableTile(getTile(map, tx, ty))) continue;
+    const pos = tileToWorldCenter(tx, ty, ts);
+    const dx = pos.x - px;
+    const dy = pos.y - py;
+    if (dx * dx + dy * dy < minDistSq) continue;
+    if (isCircleOverlappingSolid(map, pos.x, pos.y, wallClearance)) continue;
+    let tooClose = false;
+    for (let i = 0; i < state.props.length; i++) {
+      const p = state.props[i]!;
+      const pdx = pos.x - p.x;
+      const pdy = pos.y - p.y;
+      if (pdx * pdx + pdy * pdy < existSq) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+    return pos;
+  }
+  return findSafeFloorSpot(
+    state,
+    rng,
+    minDistFromPlayer,
+    Math.min(wallClearance, 12),
+    avoidExistingMinDist,
+    false,
+  );
 }
 
 function tryPlacePropNear(
@@ -1613,26 +1689,30 @@ function spawnBiomeProps(
     areaCode === '5-2' ||
     areaCode === '7-2'
   ) {
-    // Place Proto Statue near an active encounter anchor (not isolated empty corners on 7-2!)
+    // Place Proto Statue in an open chamber near an encounter anchor (never plugging narrow corridors!)
     let statuePos: { x: number; y: number } | null = null;
     if (encounterAnchors.length > 0) {
       const preferredOrder = rng.shuffle([...encounterAnchors]);
-      for (let aIdx = 0; aIdx < preferredOrder.length && !statuePos; aIdx++) {
-        const anchor = preferredOrder[aIdx]!;
-        for (let attempt = 0; attempt < 16; attempt++) {
-          const ang = rng.range(0, Math.PI * 2);
-          const r = rng.range(24, 58);
-          const cx = anchor.x + Math.cos(ang) * r;
-          const cy = anchor.y + Math.sin(ang) * r;
-          if (isCircleOverlappingSolid(map, cx, cy, 20)) continue;
-          if (!isPropSpotClear(state, cx, cy, 22, 'proto_statue')) continue;
-          if (Math.hypot(cx - state.player.x, cy - state.player.y) < 96) continue;
-          statuePos = { x: cx, y: cy };
-          break;
+      for (const wallClearance of [26, 22]) {
+        for (let aIdx = 0; aIdx < preferredOrder.length && !statuePos; aIdx++) {
+          const anchor = preferredOrder[aIdx]!;
+          for (let attempt = 0; attempt < 24; attempt++) {
+            const ang = rng.range(0, Math.PI * 2);
+            const r = rng.range(56, 112);
+            const cx = anchor.x + Math.cos(ang) * r;
+            const cy = anchor.y + Math.sin(ang) * r;
+            if (isCircleOverlappingSolid(map, cx, cy, wallClearance)) continue;
+            if (!isPropSpotClear(state, cx, cy, 24, 'proto_statue')) continue;
+            if (Math.hypot(cx - state.player.x, cy - state.player.y) < 112) continue;
+            if (state.enemies.some((e) => !e.friendly && Math.hypot(cx - e.x, cy - e.y) < 56)) continue;
+            statuePos = { x: cx, y: cy };
+            break;
+          }
         }
+        if (statuePos) break;
       }
     }
-    const pos = statuePos ?? findSafeFloorSpot(state, rng, 104, 12, 24, false);
+    const pos = statuePos ?? findOpenPropSpot(state, rng, 112, 24, 28);
     const statue = addProp(state, 'proto_statue', pos.x, pos.y, 'sprProtoStatueIdle', 120, 12, true, {
       radsStored: 0,
     });
@@ -1842,21 +1922,21 @@ function spawnBiomeProps(
     case 'scrapyard': {
       const carCount = rng.int(2, 3);
       for (let i = 0; i < carCount; i++) {
-        const pos = findSafeFloorSpot(state, rng, 80, 11, 64, false);
+        const pos = findOpenPropSpot(state, rng, 80, 22, 64);
         if (isPropSpotClear(state, pos.x, pos.y, 64, 'car')) {
           addProp(state, 'car', pos.x, pos.y, 'sprCarIdle', 22, 11, true);
         }
       }
       const barrelCount = rng.int(2, 3);
       for (let i = 0; i < barrelCount; i++) {
-        const pos = findSafeFloorSpot(state, rng, 64, 8, 64, false);
+        const pos = findOpenPropSpot(state, rng, 64, 18, 64);
         if (isPropSpotClear(state, pos.x, pos.y, 64, 'barrel')) {
           addProp(state, 'barrel', pos.x, pos.y, 'sprBarrel', 10, 8, true);
         }
       }
       const tireCount = rng.int(2, 3);
       for (let i = 0; i < tireCount; i++) {
-        const pos = findSafeFloorSpot(state, rng, 64, 8, 24, false);
+        const pos = findOpenPropSpot(state, rng, 64, 18, 24);
         addProp(state, 'tires', pos.x, pos.y, 'sprTires', 12, 8, true);
       }
       // 1-3 Wall-adjacent Scrapyard Fire Traps!
@@ -1876,7 +1956,7 @@ function spawnBiomeProps(
     case 'cursed_caves': {
       const count = rng.int(3, 5);
       for (let i = 0; i < count; i++) {
-        const pos = findSafeFloorSpot(state, rng, 72, 9, 28, false);
+        const pos = findOpenPropSpot(state, rng, 72, 20, 28);
         addProp(state, 'pillar', pos.x, pos.y, 'sprCrystalProp', 24, 9, true);
       }
       break;
@@ -1884,19 +1964,19 @@ function spawnBiomeProps(
     case 'frozen_city': {
       const carCount = rng.int(2, 3);
       for (let i = 0; i < carCount; i++) {
-        const pos = findSafeFloorSpot(state, rng, 80, 11, 32, false);
+        const pos = findOpenPropSpot(state, rng, 80, 22, 32);
         addProp(state, 'car', pos.x, pos.y, 'sprFrozenCar', 24, 11, true);
       }
       // Snowmen concealing Snow Bandits (always safely >= 132px away from player spawn!)
       const snowmenCount = rng.int(2, 3);
       for (let i = 0; i < snowmenCount; i++) {
-        const pos = findSafeFloorSpot(state, rng, 132, 9, 28, false);
+        const pos = findOpenPropSpot(state, rng, 132, 20, 28);
         addProp(state, 'snowman', pos.x, pos.y, 'sprSnowMan', 10, 9, true);
       }
       const citySprites = ['sprStreetLight', 'sprHydrant', 'sprSodaMachine'] as const;
       const propCount = rng.int(3, 5);
       for (let i = 0; i < propCount; i++) {
-        const pos = findSafeFloorSpot(state, rng, 72, 9, 26, false);
+        const pos = findOpenPropSpot(state, rng, 72, 20, 26);
         const spr = rng.pick(citySprites);
         addProp(state, 'pillar', pos.x, pos.y, spr, spr === 'sprSodaMachine' ? 24 : 16, 8, spr !== 'sprHydrant');
       }
@@ -1905,7 +1985,7 @@ function spawnBiomeProps(
     case 'labs': {
       const count = rng.int(4, 6);
       for (let i = 0; i < count; i++) {
-        const pos = findSafeFloorSpot(state, rng, 68, 9, 26, false);
+        const pos = findOpenPropSpot(state, rng, 68, 20, 26);
         if (i === 0 || rng.chance(0.55)) {
           const tubeSpr = i === 0 || rng.chance(0.6) ? 'sprMutantTube' : 'sprTube';
           addProp(state, 'pillar', pos.x, pos.y, tubeSpr, 18, 9, true);
@@ -1917,7 +1997,7 @@ function spawnBiomeProps(
     }
     case 'palace': {
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 76, 9, 32, false);
+        const pos = findOpenPropSpot(state, rng, 76, 20, 32);
         addProp(state, 'small_generator', pos.x, pos.y, 'sprSmallGenerator', 20, 9, true);
       }
       for (let i = 0; i < 2; i++) {
@@ -1926,7 +2006,7 @@ function spawnBiomeProps(
       }
       const count = rng.int(3, 5);
       for (let i = 0; i < count; i++) {
-        const pos = findSafeFloorSpot(state, rng, 76, 9, 28, false);
+        const pos = findOpenPropSpot(state, rng, 76, 20, 28);
         addProp(state, 'pillar', pos.x, pos.y, 'sprPillar', 36, 9, true);
       }
       break;
