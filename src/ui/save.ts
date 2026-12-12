@@ -35,7 +35,10 @@ export {
   DEFAULT_TARGET_FPS,
   DEFAULT_WIDESCREEN,
 };
+/** Original 65% music default (pre-Sprint 1). Untouched saves migrate straight to DEFAULT_MUSIC_VOLUME. */
 export const LEGACY_DEFAULT_MUSIC_VOLUME = 0.65;
+/** The 10% music default that shipped with the old soundtrack. Untouched saves migrate to 35%. */
+export const PREVIOUS_DEFAULT_MUSIC_VOLUME = 0.1;
 export const LEGACY_DEFAULT_WIDESCREEN = false;
 export const LEGACY_DEFAULT_TARGET_FPS: TargetFps = 120;
 
@@ -246,6 +249,7 @@ export function createDefaultSaveData(): SaveData {
   return {
     version: SAVE_SCHEMA_VERSION,
     musicVolumeDefaultMigrated: true,
+    musicVolume35Migrated: true,
     renderDefaults16x9UncappedMigrated: true,
     selectedMutant: 'fish',
     selectedSkins: {},
@@ -428,17 +432,21 @@ export function validateSaveData(raw: unknown): SaveData {
       : false;
 
   const musicVolumeDefaultMigrated = obj.musicVolumeDefaultMigrated === true;
+  const musicVolume35Migrated = obj.musicVolume35Migrated === true;
   const rawMusicVolume = clamp01(audioRaw.musicVolume, def.audio.musicVolume);
-  // One-time migration: pre-migration saves still sitting on the previous 65% default move to 10%,
-  // while explicit overrides (including 0% muted, or 65% chosen post-migration) are preserved.
-  const musicVolume =
-    !musicVolumeDefaultMigrated && audioRaw.musicVolume === LEGACY_DEFAULT_MUSIC_VOLUME
-      ? def.audio.musicVolume
-      : rawMusicVolume;
+  // One-time migrations: saves still sitting on an old untouched default (the original 65%, or the
+  // 10% that shipped with the old soundtrack) move to today's 35% default. Explicit overrides,
+  // including 0% muted and any value chosen after its migration ran, are preserved exactly.
+  const onLegacyDefault =
+    !musicVolumeDefaultMigrated && audioRaw.musicVolume === LEGACY_DEFAULT_MUSIC_VOLUME;
+  const onPreviousDefault =
+    !musicVolume35Migrated && audioRaw.musicVolume === PREVIOUS_DEFAULT_MUSIC_VOLUME;
+  const musicVolume = onLegacyDefault || onPreviousDefault ? def.audio.musicVolume : rawMusicVolume;
 
   return {
     version: SAVE_SCHEMA_VERSION,
     musicVolumeDefaultMigrated: true,
+    musicVolume35Migrated: true,
     renderDefaults16x9UncappedMigrated: true,
     selectedMutant: isMutantId(obj.selectedMutant) ? obj.selectedMutant : def.selectedMutant,
     selectedSkins,
@@ -574,8 +582,10 @@ export class SaveManager {
           ? (parsedObj.render as Record<string, unknown>)
           : null;
       const shouldPersistMusicMigration =
-        parsedObj.musicVolumeDefaultMigrated !== true &&
-        parsedAudio?.musicVolume === LEGACY_DEFAULT_MUSIC_VOLUME;
+        (parsedObj.musicVolumeDefaultMigrated !== true &&
+          parsedAudio?.musicVolume === LEGACY_DEFAULT_MUSIC_VOLUME) ||
+        (parsedObj.musicVolume35Migrated !== true &&
+          parsedAudio?.musicVolume === PREVIOUS_DEFAULT_MUSIC_VOLUME);
       const shouldPersistRenderMigration =
         parsedObj.renderDefaults16x9UncappedMigrated !== true &&
         (parsedRender?.widescreen === LEGACY_DEFAULT_WIDESCREEN ||

@@ -1,7 +1,7 @@
 /**
  * Clean-Room Audio Engine for Nuclear Throne.
  * Engineered for 1-to-1 Vlambeer audio feel:
- * - Vlambeer crunch: pitch randomization (default ±8%), per-sound polyphony cap (4),
+ * - Vlambeer crunch: pitch randomization (default Â±8%), per-sound polyphony cap (4),
  *   global cap (24), per-sound micro-cooldown (35ms).
  * - Distance attenuation & stereo panning (-1..1) with ~360 px falloff.
  * - Dynamic music & ambience playback with smooth crossfades, pause ducking (0.35x),
@@ -51,7 +51,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
  * master compressor a few dB below full scale; the post-fader safety curve catches what is left.
  */
 export const SFX_BUS_TRIM = 0.92;
-export const MUSIC_BUS_TRIM = 0.82;
+export const MUSIC_BUS_TRIM = 0.95;
 export const MASTER_CEILING = 0.98;
 
 /**
@@ -75,7 +75,7 @@ export const MAX_GLOBAL_VOICES = 24;
 export const DEFAULT_COOLDOWN_MS = 22; // < 1 sim tick (33.3ms) so 1-tick rapid fire never drops every 2nd shot
 export const RAD_COOLDOWN_MS = 15; // smooth ascending rad-vacuum pitch streaks
 export const DEFAULT_FALLOFF_PX = 360;
-export const DEFAULT_PITCH_JITTER = 0.08; // ±8%
+export const DEFAULT_PITCH_JITTER = 0.08; // Â±8%
 export const RAD_STREAK_WINDOW_MS = 460;
 export const RAD_STREAK_MAX = 14;
 export const RAD_STREAK_STEP = 0.045;

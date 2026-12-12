@@ -3,7 +3,7 @@
  * procedural soundtrack (`music-instruments.ts`).
  *
  * Everything here is a pure function over `Float32Array`s, so recipes render identically in the
- * browser and in headless Node — which is what lets the test suite measure actual spectra instead
+ * browser and in headless Node â€” which is what lets the test suite measure actual spectra instead
  * of asserting on node graphs.
  */
 
@@ -54,7 +54,7 @@ export function peakOf(buf: Float32Array): number {
   return p;
 }
 
-/** Loudest windowed RMS — a far better "how loud does it feel" proxy than the sample peak. */
+/** Loudest windowed RMS â€” a far better "how loud does it feel" proxy than the sample peak. */
 export function maxWindowRms(buf: Float32Array, sr: number, windowSec = 0.04): number {
   const w = Math.max(8, Math.min(buf.length, Math.floor(sr * windowSec)));
   let sum = 0;
@@ -84,7 +84,7 @@ export function normalizePeak(buf: Float32Array, target = 0.9): void {
   if (p > 1e-6) scaleInPlace(buf, target / p);
 }
 
-/** Drives a peak-normalised signal into soft saturation (k ~ 1 warm … 6 fuzz) and re-normalises. */
+/** Drives a peak-normalised signal into soft saturation (k ~ 1 warm â€¦ 6 fuzz) and re-normalises. */
 export function saturate(buf: Float32Array, k: number, bias = 0): void {
   const p = peakOf(buf);
   if (p < 1e-6) return;
@@ -249,7 +249,7 @@ export function addPluck(
  * Value-over-time spec used by every sweepable parameter:
  * - `number`              constant
  * - `[from, to, tau]`     exponential approach with time constant `tau` seconds
- * - `{ pts: [[t, v]…] }`  log-interpolated breakpoints (rise/fall whooshes)
+ * - `{ pts: [[t, v]â€¦] }`  log-interpolated breakpoints (rise/fall whooshes)
  */
 export type Curve =
   | number

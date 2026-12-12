@@ -1050,7 +1050,7 @@ export interface SimState {
 // ============================================================================
 
 export const DEFAULT_SFX_VOLUME = 0.9;
-export const DEFAULT_MUSIC_VOLUME = 0.1;
+export const DEFAULT_MUSIC_VOLUME = 0.35;
 export const DEFAULT_AMBIENCE_VOLUME = 0.5;
 
 /** FULL OST = music + ambience, AMBIENCE = wind/fire/drips only, OFF = neither. SFX are unaffected. */
@@ -1118,8 +1118,10 @@ export interface MutantSaveProgress {
 
 export interface SaveData {
   version: number;
-  /** Set once the legacy 65% default musicVolume migration to DEFAULT_MUSIC_VOLUME (10%) has run. */
+  /** Set once the legacy 65% default musicVolume migration (originally to 10%, now to DEFAULT_MUSIC_VOLUME) has run. */
   musicVolumeDefaultMigrated?: boolean;
+  /** Set once untouched saves on the previous 10% music default have been raised to DEFAULT_MUSIC_VOLUME (35%). */
+  musicVolume35Migrated?: boolean;
   /** Set once the legacy 4:3 / 120 FPS render default migration to 16:9 / UNCAPPED (0) has run. */
   renderDefaults16x9UncappedMigrated?: boolean;
   selectedMutant: MutantId;

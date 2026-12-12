@@ -27,6 +27,7 @@ import {
   LEGACY_DEFAULT_WIDESCREEN,
   LEGACY_SAVE_STORAGE_KEY,
   MenuSystem,
+  PREVIOUS_DEFAULT_MUSIC_VOLUME,
   SAVE_STORAGE_KEY,
   SaveManager,
   createDefaultSaveData,
@@ -470,14 +471,15 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
     expect(new Set(Object.values(dedup)).size).toBe(8);
   });
 
-  it('defaults musicVolume to 0.1 (10%), migrates legacy 0.65 once, preserves explicit overrides, and steps 0%..100% cleanly', () => {
-    expect(DEFAULT_MUSIC_VOLUME).toBe(0.1);
-    expect(createDefaultSaveData().audio.musicVolume).toBe(0.1);
+  it('defaults musicVolume to 0.35 (35%), migrates legacy 0.65 once, preserves explicit overrides, and steps 0%..100% cleanly', () => {
+    expect(DEFAULT_MUSIC_VOLUME).toBe(0.35);
+    expect(createDefaultSaveData().audio.musicVolume).toBe(0.35);
     expect(createDefaultSaveData().musicVolumeDefaultMigrated).toBe(true);
-    expect(DEFAULT_AUDIO_SETTINGS.musicVolume).toBe(0.1);
-    expect(new AudioEngine().settings.musicVolume).toBe(0.1);
+    expect(createDefaultSaveData().musicVolume35Migrated).toBe(true);
+    expect(DEFAULT_AUDIO_SETTINGS.musicVolume).toBe(0.35);
+    expect(new AudioEngine().settings.musicVolume).toBe(0.35);
 
-    // Pre-migration save still on legacy 0.65 default migrates once to 0.1 and persists the flag
+    // Pre-migration save still on legacy 0.65 default migrates once to 0.35 and persists the flags
     const legacyDefaultStorage = new MockStorage();
     legacyDefaultStorage.setItem(
       SAVE_STORAGE_KEY,
@@ -494,11 +496,12 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
       }),
     );
     const smMigrated = new SaveManager(legacyDefaultStorage);
-    expect(smMigrated.getData().audio.musicVolume).toBe(0.1);
+    expect(smMigrated.getData().audio.musicVolume).toBe(0.35);
     expect(smMigrated.getData().musicVolumeDefaultMigrated).toBe(true);
     const persisted = JSON.parse(legacyDefaultStorage.getItem(SAVE_STORAGE_KEY)!);
-    expect(persisted.audio.musicVolume).toBe(0.1);
+    expect(persisted.audio.musicVolume).toBe(0.35);
     expect(persisted.musicVolumeDefaultMigrated).toBe(true);
+    expect(persisted.musicVolume35Migrated).toBe(true);
 
     // Explicitly choosing 0.65 (65%) AFTER migration is preserved across reloads
     smMigrated.updateAudio({ musicVolume: 0.65 });
@@ -514,16 +517,16 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
       expect(new SaveManager(storage).getData().audio.musicVolume).toBe(customVolume);
     }
 
-    // Legacy storage key at 0.65 also migrates to 0.1 on read without eagerly writing primary key
+    // Legacy storage key at 0.65 also migrates to 0.35 on read without eagerly writing primary key
     const legacyKeyStorage = new MockStorage();
     legacyKeyStorage.setItem(
       LEGACY_SAVE_STORAGE_KEY,
       JSON.stringify({ version: 1, audio: { musicVolume: LEGACY_DEFAULT_MUSIC_VOLUME } }),
     );
-    expect(new SaveManager(legacyKeyStorage).getData().audio.musicVolume).toBe(0.1);
+    expect(new SaveManager(legacyKeyStorage).getData().audio.musicVolume).toBe(0.35);
     expect(legacyKeyStorage.getItem(SAVE_STORAGE_KEY)).toBeNull();
 
-    // Options -> MUSIC VOL displays 10% at default and steps cleanly down to 0% and up to 100%
+    // Options -> MUSIC VOL displays 35% at default and steps cleanly down to 0% and up to 100%
     const drawnTexts: string[] = [];
     const ctx = new Proxy({} as Record<string, unknown>, {
       get: (t, p: string) =>
@@ -549,7 +552,7 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
       returnScreenFromOptions: 'title' as const,
     };
     menus.render(ctx, optCtx);
-    expect(drawnTexts).toContain('10%');
+    expect(drawnTexts).toContain('35%');
 
     const press = (p: Partial<MenuInputSnapshot>) =>
       menus.update({ pointer: { x: -1, y: -1 }, ...p } as unknown as MenuInputSnapshot, optCtx);
@@ -566,15 +569,68 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
       return save.audio.musicVolume;
     };
 
-    expect(applyStep('left')).toBe(0.05);
-    expect(applyStep('left')).toBe(0);
-    expect(applyStep('left')).toBe(0);
+    for (const expected of [0.3, 0.25, 0.2, 0.15, 0.1, 0.05, 0, 0]) {
+      expect(applyStep('left')).toBe(expected);
+    }
 
     for (let step = 1; step <= 20; step++) {
       expect(applyStep('right')).toBe(Math.round(step * 5) / 100);
     }
     expect(save.audio.musicVolume).toBe(1);
     expect(applyStep('right')).toBe(1);
+  });
+
+  it('raises untouched 0.10 music saves to 0.35 exactly once, preserving 0% / custom volumes and the render migration', () => {
+    expect(PREVIOUS_DEFAULT_MUSIC_VOLUME).toBe(0.1);
+
+    // A save written by the previous build: 10% default, the 65% migration flag already set.
+    const prevStorage = new MockStorage();
+    prevStorage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        musicVolumeDefaultMigrated: true,
+        renderDefaults16x9UncappedMigrated: true,
+        audio: { masterVolume: 0.8, sfxVolume: 0.9, musicVolume: 0.1, ambienceVolume: 0.5, muted: false, musicMode: 'ambience' },
+        render: { widescreen: false, targetFps: 60, classic30Fps: false },
+      }),
+    );
+    const sm = new SaveManager(prevStorage);
+    expect(sm.getData().audio.musicVolume).toBe(0.35);
+    expect(sm.getData().musicVolume35Migrated).toBe(true);
+    // Everything else about the save is untouched: MUSIC MODE, other volumes, post-migration render picks.
+    expect(sm.getData().audio).toMatchObject({ sfxVolume: 0.9, ambienceVolume: 0.5, musicMode: 'ambience' });
+    expect(sm.getData().render.widescreen).toBe(false);
+    expect(sm.getData().render.targetFps).toBe(60);
+    const persisted = JSON.parse(prevStorage.getItem(SAVE_STORAGE_KEY)!);
+    expect(persisted.audio.musicVolume).toBe(0.35);
+    expect(persisted.musicVolume35Migrated).toBe(true);
+
+    // Once migrated, deliberately choosing 10% again sticks across reloads.
+    sm.updateAudio({ musicVolume: 0.1 });
+    expect(new SaveManager(prevStorage).getData().audio.musicVolume).toBe(0.1);
+
+    // 0% (muted) and every custom value are preserved, with or without the earlier flag.
+    for (const custom of [0, 0.05, 0.15, 0.3, 0.65, 1]) {
+      const storage = new MockStorage();
+      storage.setItem(
+        SAVE_STORAGE_KEY,
+        JSON.stringify({ version: 1, musicVolumeDefaultMigrated: true, audio: { musicVolume: custom } }),
+      );
+      expect(new SaveManager(storage).getData().audio.musicVolume, `custom ${custom}`).toBe(custom);
+    }
+    expect(validateSaveData({ audio: { musicVolume: 0, muted: true } }).audio).toMatchObject({ musicVolume: 0, muted: true });
+
+    // A very old save (no flags, on 10%) also lands on 35%, and the 16:9 / uncapped render migration
+    // still runs alongside it.
+    const ancient = validateSaveData({ version: 1, audio: { musicVolume: 0.1 }, render: { widescreen: false, targetFps: 120 } });
+    expect(ancient.audio.musicVolume).toBe(0.35);
+    expect(ancient.render.widescreen).toBe(true);
+    expect(ancient.render.targetFps).toBe(0);
+
+    // Saves already carrying the new flag are never touched again, and missing volumes fall back to 35%.
+    expect(validateSaveData({ musicVolume35Migrated: true, audio: { musicVolume: 0.1 } }).audio.musicVolume).toBe(0.1);
+    expect(validateSaveData({ audio: {} }).audio.musicVolume).toBe(0.35);
   });
 });
 

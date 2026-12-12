@@ -367,7 +367,7 @@ describe('wave3-cleanup: Left/Right Edge Viewport Label Clamping', () => {
 });
 
 describe('wave2: Warm Wasteland Procedural Music Bus & Biome Themes', () => {
-  it('routes Built-In music through warm LPF (~4.6 kHz), slapback delay, room reverb, and compressor across all themes without errors', () => {
+  it('routes Built-In music through the tape & space master (warm ~4.4 kHz LPF, ping-pong delay, hall reverb, glue compressor) across all themes without errors', () => {
     const { ctx, dest, created } = createMockAudioContext();
     const seq = new SynthMusicSequencer(ctx, dest, dest);
     const allThemes: readonly { key: string; id: SynthMusicThemeId }[] = [

@@ -647,7 +647,7 @@ describe('Playtest Swarm Sprint 1 — P0/P1 & Backlog Regressions', () => {
     // Backlog #10: AudioEngine & SaveData share canonical volume defaults
     const saveDefaults = createDefaultSaveData().audio;
     expect(DEFAULT_SFX_VOLUME).toBe(0.9);
-    expect(DEFAULT_MUSIC_VOLUME).toBe(0.1);
+    expect(DEFAULT_MUSIC_VOLUME).toBe(0.35);
     expect(DEFAULT_AMBIENCE_VOLUME).toBe(0.5);
     expect(DEFAULT_AUDIO_SETTINGS.sfxVolume).toBe(DEFAULT_SFX_VOLUME);
     expect(DEFAULT_AUDIO_SETTINGS.musicVolume).toBe(DEFAULT_MUSIC_VOLUME);

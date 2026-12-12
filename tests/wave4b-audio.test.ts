@@ -11,8 +11,16 @@ import {
   resolveWeaponVoice,
   renderSfx,
 } from '@/audio';
-import { MUSIC_THEME_IDS, getMusicTheme } from '@/audio/music-themes';
-import { chug, power, strum } from '@/audio/music-instruments';
+import { MOTIF_INSTRUMENTS, MUSIC_THEME_IDS, getMusicTheme } from '@/audio/analog-themes';
+import { ANALOG_INSTRUMENTS, INSTRUMENT_BUS, playAnalogNote, type AnalogInstrument } from '@/audio/analog-voices';
+import {
+  MUSIC_LIMIT_CEILING,
+  MUSIC_TONE_LOWPASS_HZ,
+  SynthMusicSequencer,
+  TAPE_WOW_HZ,
+  buildMusicLimiterCurve,
+} from '@/audio/synth-music';
+import { existsSync } from 'node:fs';
 import { peakOf } from '@/audio/dsp';
 import { WEAPONS } from '@/data';
 import type { MenuInputSnapshot } from '@/input';
@@ -204,57 +212,260 @@ describe('wave4b: distinct weapon SFX recipes', () => {
 // Soundtrack
 // ---------------------------------------------------------------------------
 
-describe('wave4b: wasteland soundtrack arrangements', () => {
-  it('compiles every theme into a human, multi-section arrangement', () => {
+describe('wave4b: dark-analog soundtrack arrangements', () => {
+  type Ev = ReturnType<typeof getMusicTheme>['events'][number][number];
+  const sig = (e: Ev): string => `${e.inst}:${e.notes.join('.')}`;
+  const sounding = (e: Ev, pass: 0 | 1): boolean => e.pass === undefined || e.pass === pass;
+
+  it('compiles every theme into a spacious, human, two-section analog arrangement', () => {
     expect(MUSIC_THEME_IDS).toHaveLength(15);
     const signatures = new Set<string>();
     for (const id of MUSIC_THEME_IDS) {
       const t = getMusicTheme(id);
       expect(t.steps, id).toBe(t.bars * 16);
       expect(t.bars, id).toBeGreaterThanOrEqual(8);
-      const voices = (from: number, to: number) =>
-        new Set(t.events.slice(from * 16, to * 16).flatMap((s) => s.map((e) => e.voice.key)));
-      // A/B form: the second half introduces instruments the first half never plays.
-      const a = voices(0, t.bars / 2);
-      const b = [...voices(t.bars / 2, t.bars)].filter((k) => !a.has(k));
-      expect(b.length, `${id} B section`).toBeGreaterThanOrEqual(3);
-      // Rests: the band actually stops somewhere, and not every 16th is filled.
-      const empty = t.events.filter((s) => s.length === 0).length;
-      expect(empty / t.steps, `${id} rests`).toBeGreaterThan(0.06);
+      for (const e of t.events.flat()) {
+        expect(ANALOG_INSTRUMENTS, id).toContain(e.inst);
+        expect(e.notes.length, id).toBeGreaterThan(0);
+        expect(e.notes.every(Number.isFinite), id).toBe(true);
+        expect(e.dur, id).toBeGreaterThan(0);
+        expect(e.gain, id).toBeGreaterThan(0);
+        expect(e.gain, id).toBeLessThan(1.2);
+      }
+      // A/B form: the second half brings harmony or colours the first half never plays.
+      const half = (from: number, to: number) => new Set(t.events.slice(from * 16, to * 16).flatMap((s) => s.map(sig)));
+      const a = half(0, t.bars / 2);
+      expect([...half(t.bars / 2, t.bars)].filter((k) => !a.has(k)).length, `${id} B section`).toBeGreaterThanOrEqual(2);
+      // Space: the music actually breathes; the mood pieces mostly breathe.
+      const empty = t.events.filter((s) => s.length === 0).length / t.steps;
+      expect(empty, `${id} rests`).toBeGreaterThan(0.06);
+      if (['campfire', 'caves', 'boss_dead', 'game_over'].includes(id)) expect(empty, `${id} space`).toBeGreaterThan(0.35);
       // Human pocket.
       const evs = t.events.flat();
       expect(new Set(evs.map((e) => e.offset.toFixed(5))).size, id).toBeGreaterThan(evs.length / 3);
       expect(Math.max(...evs.map((e) => Math.abs(e.offset)))).toBeLessThan(0.03);
-      signatures.add(t.voices.map((v) => v.key).join());
+      signatures.add(evs.map(sig).join('|'));
     }
     expect(signatures.size).toBe(15);
   });
 
-  it('keeps caves mystical (nothing above A5) and bosses faster and fuller than the campfire', () => {
-    const midi = (key: string): number => Number(/^(?:cl|bl):(\d+)$/.exec(key)?.[1] ?? 0);
-    expect(Math.max(...getMusicTheme('caves').voices.map((v) => midi(v.key)))).toBeLessThanOrEqual(81);
+  it('bans the 1995 fake-guitar band: no plucked strings, amp sims, rock leads, tom fills or busy melodies', () => {
+    for (const banned of ['guitar', 'power', 'chug', 'strum', 'acoustic', 'lead', 'twang', 'feedback', 'scratch', 'tomH', 'tomM', 'tomL', 'crash']) {
+      expect(ANALOG_INSTRUMENTS as readonly string[]).not.toContain(banned);
+    }
+    expect(existsSync('src/audio/music-instruments.ts')).toBe(false);
+    expect(existsSync('src/audio/music-themes.ts')).toBe(false);
+    // Motifs are a handful of notes per bar at most, and at least half of every pass has none at all.
+    for (const id of MUSIC_THEME_IDS) {
+      const t = getMusicTheme(id);
+      for (const pass of [0, 1] as const) {
+        const perBar = Array.from({ length: t.bars }, (_, bar) =>
+          t.events
+            .slice(bar * 16, bar * 16 + 16)
+            .flat()
+            .filter((e) => MOTIF_INSTRUMENTS.includes(e.inst) && sounding(e, pass)).length,
+        );
+        expect(Math.max(...perBar), `${id} pass ${pass}`).toBeLessThanOrEqual(4);
+        expect(perBar.filter((n) => n === 0).length / t.bars, `${id} pass ${pass}`).toBeGreaterThanOrEqual(0.5);
+      }
+    }
+  });
+
+  it('hits the brief: biome tempos, a D minor 9 dusk title, mystical caves, and fuller, faster boss drive', () => {
+    const bpm = Object.fromEntries(MUSIC_THEME_IDS.map((id) => [id, getMusicTheme(id).bpm]));
+    expect(bpm).toMatchObject({ desert: 104, sewers: 90, scrapyard: 116, frozen: 98, labs: 108 });
+    for (const id of ['boss1', 'boss2', 'boss3', 'boss4', 'boss5']) {
+      expect(bpm[id], id).toBeGreaterThanOrEqual(128);
+      expect(bpm[id], id).toBeLessThanOrEqual(138);
+    }
+    // Title / campfire: Dm9 pad + Rhodes on the downbeat over a low D sub, no drums in the first half.
+    const camp = getMusicTheme('campfire');
+    const first = camp.events[0]!;
+    expect(first.find((e) => e.inst === 'pad')?.notes).toEqual([53, 57, 60, 64]);
+    expect(first.find((e) => e.inst === 'rhodes')?.notes).toEqual([53, 57, 60, 64]);
+    expect(first.find((e) => e.inst === 'sub')?.notes).toEqual([38]);
+    expect(camp.events.slice(0, 8 * 16).flat().filter((e) => INSTRUMENT_BUS[e.inst] === 'drums')).toHaveLength(0);
+    // Caves: nothing above A5, chimes drenched in delay over a sub drone.
+    const caves = getMusicTheme('caves').events.flat();
+    expect(Math.max(...caves.flatMap((e) => e.notes))).toBeLessThanOrEqual(81);
+    const bells = caves.filter((e) => e.inst === 'bell');
+    expect(bells.reduce((s, e) => s + e.dly, 0) / bells.length).toBeGreaterThanOrEqual(0.4);
+    expect(caves.some((e) => e.inst === 'drone' && Math.min(...e.notes) <= 40)).toBe(true);
+    // Bosses drive harder: far denser than the campfire, with chord hits and a snarling bass.
     const density = (id: 'campfire' | 'boss1' | 'boss5') => {
       const t = getMusicTheme(id);
       return (t.events.flat().length / t.steps) * ((t.bpm * 4) / 60);
     };
     expect(density('boss1')).toBeGreaterThan(density('campfire') * 4);
     expect(density('boss5')).toBeGreaterThan(density('campfire') * 4);
+    for (const id of ['boss1', 'boss2', 'boss3', 'boss4', 'boss5'] as const) {
+      const evs = getMusicTheme(id).events.flat();
+      expect(evs.some((e) => e.inst === 'brass'), id).toBe(true);
+      expect(Math.max(...evs.filter((e) => e.inst === 'bass').map((e) => e.tone)), id).toBeGreaterThan(0.55);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Analog voices & tape master on a recording Web Audio mock
+// ---------------------------------------------------------------------------
+
+type RecEvent = [kind: string, value: number, time: number, tau?: number];
+interface RecParam {
+  value: number;
+  events: RecEvent[];
+  inputs: RecNode[];
+}
+interface RecNode {
+  kind: string;
+  type?: string;
+  params: Record<string, RecParam>;
+  outs: unknown[];
+  inputs: RecNode[];
+  started?: number;
+  stopped?: number;
+}
+
+function recordingContext() {
+  const nodes: RecNode[] = [];
+  const mkParam = (): RecParam => {
+    const p: RecParam & Record<string, unknown> = { value: 0, events: [], inputs: [] };
+    p.setValueAtTime = (v: number, t: number) => (p.events.push(['set', v, t]), (p.value = v));
+    p.linearRampToValueAtTime = (v: number, t: number) => p.events.push(['lin', v, t]);
+    p.exponentialRampToValueAtTime = (v: number, t: number) => p.events.push(['exp', v, t]);
+    p.setTargetAtTime = (v: number, t: number, tau: number) => p.events.push(['target', v, t, tau]);
+    p.cancelScheduledValues = () => {};
+    return p;
+  };
+  const mkNode = (kind: string, paramNames: string[]) => {
+    const n: RecNode & Record<string, unknown> = { kind, params: {}, outs: [], inputs: [] };
+    for (const name of paramNames) n[name] = n.params[name] = mkParam();
+    n.connect = (dest: { inputs?: RecNode[] }) => {
+      n.outs.push(dest);
+      dest.inputs?.push(n);
+      return dest;
+    };
+    n.disconnect = () => {};
+    n.start = (t = 0) => (n.started = t);
+    n.stop = (t = 0) => (n.stopped = t);
+    nodes.push(n);
+    return n;
+  };
+  const ctx = {
+    state: 'running',
+    currentTime: 0,
+    sampleRate: 22050,
+    destination: mkNode('destination', []),
+    createBuffer(ch: number, len: number, sr: number) {
+      const data = Array.from({ length: ch }, () => new Float32Array(len));
+      return { length: len, sampleRate: sr, duration: len / sr, numberOfChannels: ch, getChannelData: (i: number) => data[i] };
+    },
+    createGain: () => mkNode('gain', ['gain']),
+    createOscillator: () => mkNode('osc', ['frequency', 'detune']),
+    createBiquadFilter: () => mkNode('biquad', ['frequency', 'Q', 'gain']),
+    createBufferSource: () => mkNode('buffer', ['playbackRate']),
+    createStereoPanner: () => mkNode('pan', ['pan']),
+    createDelay: () => mkNode('delay', ['delayTime']),
+    createConvolver: () => mkNode('convolver', []),
+    createDynamicsCompressor: () => mkNode('compressor', ['threshold', 'knee', 'ratio', 'attack', 'release']),
+    createWaveShaper: () => mkNode('shaper', []),
+  };
+  return { ctx: ctx as unknown as AudioContext, nodes };
+}
+
+describe('wave4b: native analog voices & tape master chain', () => {
+  it('builds authentic analog voices: Moog 900->140 Hz pluck, detuned Juno stacks, sine Rhodes with tremolo, 808 sweep', () => {
+    const { ctx, nodes } = recordingContext();
+    const bus = ctx.createGain();
+    const busses = { keys: bus, bass: bus, drums: bus, reverb: bus, delay: bus };
+    const play = (inst: AnalogInstrument, notes: number[], tone = 0.2, dur = 0.3): RecNode[] => {
+      const from = nodes.length;
+      playAnalogNote(ctx, busses, { inst, notes, gain: 0.5, dur, pan: 0, rev: 0.2, dly: 0.1, tone }, 0);
+      return nodes.slice(from);
+    };
+
+    const bass = play('bass', [38]);
+    const lp = bass.find((n) => n.kind === 'biquad' && n.type === 'lowpass')!;
+    expect(lp.params.frequency!.events[0]).toEqual(['set', 900, 0]);
+    expect(lp.params.frequency!.events.find((e) => e[0] === 'target')![1]).toBeCloseTo(140, 6);
+    expect(bass.filter((n) => n.kind === 'osc').map((n) => n.type).sort()).toEqual(['sawtooth', 'sine', 'square']);
+
+    const pad = play('pad', [53, 57, 60, 64], 0.35, 4);
+    const saws = pad.filter((n) => n.kind === 'osc');
+    expect(saws).toHaveLength(8);
+    expect(saws.every((n) => n.type === 'sawtooth')).toBe(true);
+    const detunes = saws.map((n) => n.params.detune!.events[0]![1]);
+    expect(detunes.filter((d) => d < -3)).toHaveLength(4);
+    expect(detunes.filter((d) => d > 3)).toHaveLength(4);
+    const pans = pad.filter((n) => n.kind === 'pan').map((n) => n.params.pan!.events[0]![1]);
+    expect(Math.min(...pans)).toBeLessThan(-0.4);
+    expect(Math.max(...pans)).toBeGreaterThan(0.4);
+    expect(pad.some((n) => n.kind === 'gain' && n.params.gain!.events.some((e) => e[0] === 'target' && e[1] === 1 && e[3]! >= 0.3))).toBe(true);
+
+    const rhodes = play('rhodes', [53, 57, 60]);
+    const rhOsc = rhodes.filter((n) => n.kind === 'osc');
+    expect(rhOsc.every((n) => n.type === 'sine')).toBe(true);
+    const trem = rhodes.find((n) => n.kind === 'pan')!;
+    const lfoHz = trem.params.pan!.inputs[0]!.inputs[0]!.params.frequency!.events[0]![1];
+    expect(lfoHz).toBeGreaterThan(3.5);
+    expect(lfoHz).toBeLessThan(5.5);
+
+    const boom = play('boom', [36]);
+    const sweep = boom.find((n) => n.kind === 'osc' && n.type === 'sine')!.params.frequency!.events;
+    expect(sweep[0]![1]).toBeGreaterThan(100);
+    expect(sweep.filter((e) => e[0] === 'exp').map((e) => e[1])).toContain(46);
+
+    for (const inst of ANALOG_INSTRUMENTS) {
+      const ns = play(inst, [48, 55, 60], 0.7, 0.5);
+      expect(ns.some((n) => n.outs.includes(bus)), inst).toBe(true);
+      const sources = ns.filter((n) => n.kind === 'osc' || n.kind === 'buffer');
+      expect(sources.length, inst).toBeGreaterThan(0);
+      for (const s of sources) {
+        expect(s.started, inst).toBeDefined();
+        expect(s.stopped!, inst).toBeGreaterThan(s.started!);
+      }
+    }
   });
 
-  it('voices guitars like an amp: cab roll-off above 4 kHz, palm mutes decay, double-tracks differ', () => {
-    const chord = power(40);
-    const x = chord.render();
-    expect(x.every(Number.isFinite)).toBe(true);
-    const p = bandPowers(x, 0.1, 1, chord.sr);
-    const total = p.reduce((s, v) => s + v, 0);
-    expect((p[6]! + p[7]!) / total).toBeLessThan(0.12); // > 2.8 kHz: no buzzer fizz
-    expect((p[3]! + p[4]! + p[5]!) / total).toBeGreaterThan(0.2); // 350 Hz–2.8 kHz growl
-    expect(power(40, 1).render()).not.toEqual(x);
-    const mute = chug(40).render();
-    const rms = (b: Float32Array, a: number, z: number) =>
-      Math.sqrt(b.slice(a, z).reduce((s, v) => s + v * v, 0) / (z - a));
-    expect(rms(mute, 6400, 8000)).toBeLessThan(rms(mute, 320, 1920) * 0.35);
-    expect(strum([40, 47, 52, 56, 59, 64], 'D').render()).not.toEqual(strum([40, 47, 52, 56, 59, 64], 'U').render());
+  it('runs music through chorus, 0.25-0.45 Hz tape wow, a warm 3.4-4.8 kHz lowpass, ping-pong delay, hall, glue + soft limiter', () => {
+    const { ctx, nodes } = recordingContext();
+    const seq = new SynthMusicSequencer(ctx, ctx.destination as unknown as AudioNode, ctx.destination as unknown as AudioNode);
+    seq.playMusic('mus/1', 0.2);
+    expect(seq.getCurrentTheme()).toBe('desert');
+
+    expect(MUSIC_TONE_LOWPASS_HZ).toBeGreaterThanOrEqual(3400);
+    expect(MUSIC_TONE_LOWPASS_HZ).toBeLessThanOrEqual(4800);
+    expect(nodes.some((n) => n.kind === 'biquad' && n.type === 'lowpass' && n.params.frequency!.events[0]![1] === MUSIC_TONE_LOWPASS_HZ)).toBe(true);
+
+    expect(TAPE_WOW_HZ).toBeGreaterThanOrEqual(0.25);
+    expect(TAPE_WOW_HZ).toBeLessThanOrEqual(0.45);
+    const delays = nodes.filter((n) => n.kind === 'delay');
+    const modulated = delays.filter((d) => d.params.delayTime!.inputs.length > 0);
+    expect(modulated.length).toBeGreaterThanOrEqual(3); // L/R chorus + tape transport
+    const lfoRates = modulated.flatMap((d) => d.params.delayTime!.inputs.map((g) => g.inputs[0]!.params.frequency!.events[0]![1]));
+    expect(lfoRates).toContain(TAPE_WOW_HZ);
+
+    // Ping-pong: both sides re-lock to a dotted 8th at 104 BPM.
+    const dotted8th = (0.75 * 60) / 104;
+    const pingPong = delays.filter((d) => d.params.delayTime!.events.some((e) => e[0] === 'target' && Math.abs(e[1] - dotted8th) < 1e-9));
+    expect(pingPong).toHaveLength(2);
+    for (const kind of ['convolver', 'compressor', 'shaper']) expect(nodes.some((n) => n.kind === kind), kind).toBe(true);
+
+    // Notes were scheduled straight away, into the right busses.
+    expect(nodes.filter((n) => n.kind === 'osc' && n.started !== undefined).length).toBeGreaterThan(5);
+
+    const n = 2049;
+    const curve = buildMusicLimiterCurve(n);
+    for (let i = 0; i < n; i++) {
+      const input = ((i * 2) / (n - 1) - 1) * 2;
+      expect(Math.abs(curve[i]!)).toBeLessThanOrEqual(MUSIC_LIMIT_CEILING);
+      if (Math.abs(input) <= 0.7) expect(curve[i]!).toBeCloseTo(input, 5);
+      if (i > 0) expect(curve[i]!).toBeGreaterThanOrEqual(curve[i - 1]!);
+    }
+    expect(MUSIC_LIMIT_CEILING).toBeLessThanOrEqual(0.98);
+
+    seq.dispose();
+    expect(seq.isPlayingMusic()).toBe(false);
   });
 });
 
