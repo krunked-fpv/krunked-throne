@@ -1,4 +1,13 @@
 import {
+  PORTAL_CARRYOVER_MAX_PICKUPS,
+  PORTAL_CARRYOVER_MAX_WEAPONS,
+  PORTAL_CARRYOVER_PICKUP_GRACE_TICKS,
+  PORTAL_CARRYOVER_SUCTION_RADIUS,
+  PORTAL_CARRYOVER_WEAPON_GRACE_TICKS,
+  PORTAL_PULL_TICKS,
+  PORTAL_WARP_BEAT_TICKS,
+  PORTAL_WARP_TICKS,
+  TILE_SIZE,
   TileType,
   type AmmoType,
   type AreaCode,
@@ -32,17 +41,27 @@ import {
 } from '@/data';
 import {
   MELTDOWN_RAD_CAP,
+  PORTAL_CARRYOVER_CHEST_KINDS,
   SeededRng,
   ULTRA_RAD_CAP,
+  addPickupToPortalCarryover,
+  addWeaponToPortalCarryover,
   allocEntityId,
+  capturePickupIntoPortalCarryover,
+  clearPortalCarryover,
   emitEvent,
   findNearestFloor,
   generateWorldMap,
   getPlayerRadCap,
   getTile,
+  hasLineOfSight,
+  isCircleOverlappingSolid,
   isWalkableTile,
+  isWorldSolid,
+  registerDefaultPortalChestHook,
   rolloverPlayerRads,
   tileToWorldCenter,
+  worldToTile,
 } from '@/sim/core';
 import { getRunRuntime } from '@/sim/entities/runtime';
 import {
@@ -64,7 +83,7 @@ import {
 } from '@/sim/combat/helpers';
 
 export const PORTAL_SPAWN_DELAY_TICKS = 30;
-export const PORTAL_WARP_TICKS = 18;
+export { PORTAL_PULL_TICKS, PORTAL_WARP_BEAT_TICKS, PORTAL_WARP_TICKS };
 
 // Tracks players who have already consumed Patience in the current run (once-per-run NT rule).
 const patienceConsumedPlayers = new WeakSet<PlayerState>();
@@ -1736,6 +1755,12 @@ export function loadAreaIntoState(
   if (populateFn) {
     populateFn(state, rng);
   }
+  // Spit any weapons/pickups/chest drops sucked into the previous portal onto guaranteed walkable tiles near arrival!
+  if (isTransition) {
+    spawnPortalCarryoverItems(state, rng);
+  } else {
+    clearPortalCarryover(state);
+  }
 
   // Y.V.'s Crib ($$$): enforce Crown of Love conversion and fallback props only when no populator populated Giant Chests
   if (effectiveAreaCode === '$$$') {
@@ -2087,6 +2112,7 @@ export function createInitialSimState(opts: CreateInitialSimOptions): SimState {
     vaultAmbushPending: false,
     pendingPatiencePick: false,
     chickenDroppedSwordOn1_1: false,
+    portalCarryover: { weapons: [], pickups: [] },
   };
 
   if (opts.protoChestWeaponId !== undefined) {
@@ -2112,18 +2138,403 @@ export function createInitialSimState(opts: CreateInitialSimOptions): SimState {
   return state;
 }
 
+/**
+ * Pops an unopened weapon/ammo/rad/health chest dragged into the portal core directly
+ * into `state.portalCarryover` so nothing sucked into the vortex vanishes.
+ */
+export function popChestIntoPortalCarryover(
+  state: SimState,
+  prop: PropEntity,
+  rng: SeededRng,
+): boolean {
+  if (prop.opened || prop.mimic || !PORTAL_CARRYOVER_CHEST_KINDS.has(prop.kind)) {
+    return false;
+  }
+  prop.opened = true;
+  const idx = state.props.indexOf(prop);
+  if (idx !== -1) {
+    state.props.splice(idx, 1);
+  }
+
+  const player = state.player;
+  const px = state.portal.active ? state.portal.x : prop.x;
+  const py = state.portal.active ? state.portal.y : prop.y;
+
+  if (prop.kind === 'weapon_chest') {
+    state.chestSkipStreak = 0;
+    state.weaponChestSkipStreak = 0;
+    const count = player.mutant === 'steroids' && hasUltra(player, 'steroids_a') ? 2 : 1;
+    let anyCursed = Boolean(prop.cursed);
+    for (let i = 0; i < count; i++) {
+      const rolled = rollTierWeapon(state, rng, prop.cursed ? 2 : 0, {
+        forceCursed: prop.cursed ? true : undefined,
+      });
+      if (rolled.cursed) anyCursed = true;
+      addWeaponToPortalCarryover(state, {
+        weaponId: rolled.weaponId,
+        cursed: rolled.cursed || undefined,
+        golden: Boolean(WEAPONS[rolled.weaponId]?.golden) || undefined,
+        value: 1,
+      });
+    }
+    emitEvent(state, {
+      type: 'sfx',
+      sound: anyCursed ? 'sndCursedChest' : 'sndWeaponChest',
+      x: px,
+      y: py,
+    });
+    return true;
+  }
+
+  if (prop.kind === 'big_weapon_chest') {
+    state.chestSkipStreak = 0;
+    state.weaponChestSkipStreak = 0;
+    const count = player.mutant === 'steroids' && hasUltra(player, 'steroids_a') ? 6 : 3;
+    const isLargeCursed = Boolean(prop.cursed) && state.biome === 'cursed_caves';
+    let anyCursed = Boolean(prop.cursed);
+    for (let i = 0; i < count; i++) {
+      const rolled = rollTierWeapon(state, rng, isLargeCursed ? 5 : 1, {
+        forceCursed: prop.cursed ? true : undefined,
+      });
+      if (rolled.cursed) anyCursed = true;
+      addWeaponToPortalCarryover(state, {
+        weaponId: rolled.weaponId,
+        cursed: rolled.cursed || undefined,
+        golden: Boolean(WEAPONS[rolled.weaponId]?.golden) || undefined,
+        value: 1,
+      });
+    }
+    emitEvent(state, {
+      type: 'sfx',
+      sound: anyCursed ? 'sndCursedChest' : 'sndBigWeaponChest',
+      x: px,
+      y: py,
+    });
+    return true;
+  }
+
+  if (prop.kind === 'health_chest') {
+    addPickupToPortalCarryover(state, { kind: 'hp', value: 2 });
+    addPickupToPortalCarryover(state, { kind: 'hp', value: 2 });
+    emitEvent(state, { type: 'sfx', sound: 'sndHealthChestBig', x: px, y: py });
+    return true;
+  }
+
+  if (prop.kind === 'pizza_chest') {
+    if (state.crown !== 'life') {
+      addPickupToPortalCarryover(state, { kind: 'hp', value: 2 });
+    }
+    for (let i = 0; i < 2; i++) {
+      const ammoType = rng.pick(NON_MELEE_AMMO_TYPES);
+      addPickupToPortalCarryover(state, {
+        kind: 'ammo',
+        ammoType,
+        value: MINI_AMMO_PACK_SIZE[ammoType],
+      });
+    }
+    emitEvent(state, { type: 'sfx', sound: 'sndAmmoChest', x: px, y: py });
+    return true;
+  }
+
+  if (prop.kind === 'ammo_chest') {
+    if (state.crown === 'life' && player.hp < player.maxHp) {
+      addPickupToPortalCarryover(state, { kind: 'hp', value: 2 });
+      addPickupToPortalCarryover(state, { kind: 'hp', value: 2 });
+      emitEvent(state, { type: 'sfx', sound: 'sndHealthChestBig', x: px, y: py });
+      return true;
+    }
+    const activeWep = getWeaponDef(player.weapons[player.activeSlot]?.weaponId ?? 'revolver');
+    const secWep = player.weapons[1 - player.activeSlot]
+      ? getWeaponDef(player.weapons[1 - player.activeSlot]!.weaponId)
+      : null;
+    const carried: Array<Exclude<AmmoType, 'melee'>> = [];
+    if (activeWep.ammoType !== 'melee') carried.push(activeWep.ammoType);
+    if (secWep && secWep.ammoType !== 'melee' && !carried.includes(secWep.ammoType)) {
+      carried.push(secWep.ammoType);
+    }
+
+    let t1: AmmoType;
+    let t2: AmmoType;
+    if (carried.length === 0) {
+      t1 = rng.pick(NON_MELEE_AMMO_TYPES);
+      t2 = rng.pick(NON_MELEE_AMMO_TYPES);
+    } else if (carried.length === 1) {
+      t1 = carried[0]!;
+      t2 = carried[0]!;
+    } else {
+      const a0 = carried[0]!;
+      const a1 = carried[1]!;
+      const f0 = (player.ammo[a0] ?? 0) / Math.max(1, player.ammoMax[a0] ?? 1);
+      const f1 = (player.ammo[a1] ?? 0) / Math.max(1, player.ammoMax[a1] ?? 1);
+      if (f0 < 0.25 && f1 >= 0.6) {
+        t1 = a0;
+        t2 = a0;
+      } else if (f1 < 0.25 && f0 >= 0.6) {
+        t1 = a1;
+        t2 = a1;
+      } else {
+        t1 = a0;
+        t2 = a1;
+      }
+    }
+    addPickupToPortalCarryover(state, { kind: 'ammo', ammoType: t1, value: AMMO_PICKUP_AMOUNT[t1] });
+    addPickupToPortalCarryover(state, { kind: 'ammo', ammoType: t2, value: AMMO_PICKUP_AMOUNT[t2] });
+    emitEvent(state, { type: 'sfx', sound: 'sndAmmoChest', x: px, y: py });
+    return true;
+  }
+
+  if (prop.kind === 'rad_canister' || prop.kind === 'rad_maggot_canister') {
+    state.radCanisterSkipStreak = 0;
+    const baseRads = prop.radsStored ?? 12;
+    const totalRads = Math.max(1, Math.round(baseRads * (prop.kind === 'rad_maggot_canister' ? 1.5 : 1)));
+    const bigCount = Math.floor(totalRads / 10);
+    const rem = totalRads % 10;
+    for (let i = 0; i < bigCount; i++) {
+      addPickupToPortalCarryover(state, { kind: 'big_rad', value: 10 });
+    }
+    if (rem > 0) {
+      addPickupToPortalCarryover(state, { kind: 'rad', value: rem });
+    }
+    emitEvent(state, { type: 'sfx', sound: 'sndRadChest', x: px, y: py });
+    return true;
+  }
+
+  if (prop.kind === 'idpd_canister') {
+    const gain = hasUltra(player, 'rogue_a') ? 2 : 1;
+    addPickupToPortalCarryover(state, { kind: 'portal_strike', value: gain });
+    emitEvent(state, { type: 'sfx', sound: 'sndRogueCanister', x: px, y: py });
+    return true;
+  }
+
+  return false;
+}
+
+registerDefaultPortalChestHook((st, prop) => {
+  const rng = SeededRng.fromState(st.rngState);
+  const ok = popChestIntoPortalCarryover(st, prop, rng);
+  st.rngState = rng.getState();
+  return ok;
+});
+
+/**
+ * Spits every carried-over weapon and pickup out from the arrival portal onto guaranteed
+ * walkable floor tiles within 1–2.5 tiles of spawn with a brief outward pop-out scatter
+ * velocity (~8–12 ticks) and pickup grace delay (12 ticks on weapons, 8 ticks on pickups).
+ */
+export function spawnPortalCarryoverItems(state: SimState, rng: SeededRng): number {
+  const carry = state.portalCarryover;
+  if (!carry || (carry.weapons.length === 0 && carry.pickups.length === 0)) {
+    return 0;
+  }
+
+  const weapons = carry.weapons.slice(0, PORTAL_CARRYOVER_MAX_WEAPONS);
+  const pickups = carry.pickups.slice(0, PORTAL_CARRYOVER_MAX_PICKUPS);
+  clearPortalCarryover(state);
+
+  const totalItems = weapons.length + pickups.length;
+  if (totalItems === 0) return 0;
+
+  // Fork deterministic child RNG so carryover scatter never perturbs level/enemy RNG
+  const carryRng = rng.fork('portal_carryover');
+  const map = state.map;
+  const ts = map.tileSize || TILE_SIZE;
+  const spawnX = map.spawnX;
+  const spawnY = map.spawnY;
+  const { tx: stx, ty: sty } = worldToTile(spawnX, spawnY, ts);
+
+  interface WalkableLanding {
+    x: number;
+    y: number;
+    angle: number;
+    dist: number;
+  }
+  const primary: WalkableLanding[] = [];
+  const secondary: WalkableLanding[] = [];
+  const expanded: WalkableLanding[] = [];
+
+  for (let dy = -3; dy <= 3; dy++) {
+    for (let dx = -3; dx <= 3; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      const tx = stx + dx;
+      const ty = sty + dy;
+      if (!isWalkableTile(getTile(map, tx, ty))) continue;
+      const center = tileToWorldCenter(tx, ty, ts);
+      if (isWorldSolid(map, center.x, center.y)) continue;
+      const wx = center.x - spawnX;
+      const wy = center.y - spawnY;
+      const dist = Math.hypot(wx, wy);
+      const angle = Math.atan2(wy, wx);
+      const rec: WalkableLanding = { x: center.x, y: center.y, angle, dist };
+      if (dist >= ts && dist <= ts * 2.5) {
+        if (hasLineOfSight(map, spawnX, spawnY, center.x, center.y)) {
+          primary.push(rec);
+        } else {
+          secondary.push(rec);
+        }
+      } else if (dist >= ts * 0.5 && dist <= ts * 3.0) {
+        expanded.push(rec);
+      }
+    }
+  }
+
+  const candidates =
+    primary.length > 0
+      ? primary
+      : secondary.length > 0
+        ? secondary
+        : expanded.length > 0
+          ? expanded
+          : [
+              (() => {
+                const fb = findNearestFloor(map, spawnX + ts, spawnY, 8);
+                return {
+                  x: fb.x,
+                  y: fb.y,
+                  angle: Math.atan2(fb.y - spawnY, fb.x - spawnX),
+                  dist: Math.hypot(fb.x - spawnX, fb.y - spawnY),
+                };
+              })(),
+            ];
+
+  candidates.sort((a, b) => a.angle - b.angle || a.dist - b.dist);
+
+  const pickSpawnPose = (itemIndex: number): { x: number; y: number; vx: number; vy: number } => {
+    const slotIdx = Math.floor(((itemIndex + 0.5) / totalItems) * candidates.length) % candidates.length;
+    const target = candidates[slotIdx]!;
+    const dx = target.x - spawnX;
+    const dy = target.y - spawnY;
+    const targetDist = Math.hypot(dx, dy);
+    const dirAngle =
+      targetDist > 1e-4 ? Math.atan2(dy, dx) : (itemIndex / Math.max(1, totalItems)) * Math.PI * 2;
+    const nx = Math.cos(dirAngle);
+    const ny = Math.sin(dirAngle);
+
+    // Start on a guaranteed walkable floor spot 1.0..1.2 tiles from spawn and scatter outward toward target!
+    const startDist = Math.min(targetDist, Math.max(ts, Math.min(ts * 1.2, targetDist * 0.62)));
+    const jitterX = carryRng.range(-1.5, 1.5);
+    const jitterY = carryRng.range(-1.5, 1.5);
+    let sx = spawnX + nx * startDist + jitterX;
+    let sy = spawnY + ny * startDist + jitterY;
+    const sDist = Math.hypot(sx - spawnX, sy - spawnY);
+    if (
+      isWorldSolid(map, sx, sy) ||
+      isCircleOverlappingSolid(map, sx, sy, 4) ||
+      sDist < ts * 0.95 ||
+      sDist > ts * 2.5
+    ) {
+      sx = target.x;
+      sy = target.y;
+    }
+
+    // Outward scatter velocity (~8-12 ticks decay at 0.84 damping -> geometric sum v0 / 0.16 = desiredTravel)
+    const startDistFromSpawn = Math.hypot(sx - spawnX, sy - spawnY);
+    const maxSafeTravel = Math.max(1.5, ts * 2.48 - startDistFromSpawn);
+    const desiredTravel = Math.min(
+      maxSafeTravel,
+      Math.max(4.5, Math.min(14, maxSafeTravel * 0.7 + carryRng.range(0.5, 2.5))),
+    );
+    const v0 = desiredTravel * 0.16;
+    return {
+      x: sx,
+      y: sy,
+      vx: nx * v0,
+      vy: ny * v0,
+    };
+  };
+
+  let spawned = 0;
+  for (let i = 0; i < weapons.length; i++) {
+    const w = weapons[i]!;
+    if (!WEAPONS[w.weaponId]) continue;
+    const pose = pickSpawnPose(spawned);
+    spawnPickup(state, 'weapon', pose.x, pose.y, {
+      weaponId: w.weaponId,
+      cursed: w.cursed || undefined,
+      golden: w.golden ?? (Boolean(WEAPONS[w.weaponId]?.golden) || undefined),
+      value: w.value,
+      vx: pose.vx,
+      vy: pose.vy,
+      pickupGraceTicks: PORTAL_CARRYOVER_WEAPON_GRACE_TICKS,
+    });
+    spawned += 1;
+  }
+
+  for (let i = 0; i < pickups.length; i++) {
+    const pk = pickups[i]!;
+    const pose = pickSpawnPose(spawned);
+    spawnPickup(state, pk.kind, pose.x, pose.y, {
+      value: pk.value,
+      ammoType: pk.ammoType,
+      cursed: pk.cursed || undefined,
+      vx: pose.vx,
+      vy: pose.vy,
+      pickupGraceTicks: PORTAL_CARRYOVER_PICKUP_GRACE_TICKS,
+    });
+    spawned += 1;
+  }
+
+  if (spawned > 0) {
+    emitEvent(state, {
+      type: 'particle',
+      kind: 'portal_clear',
+      x: spawnX,
+      y: spawnY,
+      vx: 0,
+      vy: 0,
+      color: '#c87cff',
+      size: 42,
+      life: 10,
+      sprite: 'sprPortalClear',
+    });
+  }
+
+  return spawned;
+}
+
 export function checkPortalTrigger(
   state: SimState,
   rng: SeededRng,
   populateFn?: PopulateAreaFn,
 ): 'none' | 'portal_opened' | 'selection_opened' | 'area_loaded' {
-  // 1. Complete portal transition once player has warped for PORTAL_WARP_TICKS (~18 ticks)
+  // 1. Complete portal transition once player has warped for PORTAL_WARP_TICKS (42t pull-in + 26t warp beat = 68t)
   if (state.phase === 'portal_transition' && state.portal.entered) {
     if (state.portalTransitionTicks >= PORTAL_WARP_TICKS) {
       const player = state.player;
       const hasTB = hasMutation(player, 'throne_butt');
+      const portalX = state.portal.x;
+      const portalY = state.portal.y;
+      const suctionRadSq = PORTAL_CARRYOVER_SUCTION_RADIUS * PORTAL_CARRYOVER_SUCTION_RADIUS;
 
-      // Sweep ONLY loose floor rads into player XP (NEVER auto-vacuum unopened rad canisters!)
+      // 1A. Pop any unopened chests that reached the portal core into portalCarryover
+      for (let i = state.props.length - 1; i >= 0; i--) {
+        const prop = state.props[i]!;
+        if (prop.opened || prop.mimic || prop.hp <= 0) continue;
+        if (!PORTAL_CARRYOVER_CHEST_KINDS.has(prop.kind)) continue;
+        const dx = prop.x - portalX;
+        const dy = prop.y - portalY;
+        const isRadCanister = prop.kind === 'rad_canister' || prop.kind === 'rad_maggot_canister';
+        const coreDist = isRadCanister
+          ? Math.min(state.portal.radius, 18)
+          : Math.max(18, state.portal.radius + prop.radius);
+        if (dx * dx + dy * dy <= coreDist * coreDist) {
+          popChestIntoPortalCarryover(state, prop, rng);
+        }
+      }
+
+      // 1B. Capture any loose weapons, ammo, medkits, portal strikes, and rads actively caught inside
+      //     the portal's suction zone (not yet picked up by the player) into `state.portalCarryover`!
+      for (let i = state.pickups.length - 1; i >= 0; i--) {
+        const pk = state.pickups[i]!;
+        const dx = pk.x - portalX;
+        const dy = pk.y - portalY;
+        if (dx * dx + dy * dy <= suctionRadSq) {
+          capturePickupIntoPortalCarryover(state, pk);
+          state.pickups.splice(i, 1);
+        }
+      }
+
+      // 1C. Sweep ONLY remaining distant loose floor rads (outside suction zone) into player XP
+      //     (NEVER auto-vacuum distant unopened rad canisters!)
       let sweptRads = 0;
       for (let i = state.pickups.length - 1; i >= 0; i--) {
         const pk = state.pickups[i]!;
@@ -2154,14 +2565,11 @@ export function checkPortalTrigger(
         rolloverPlayerRads(state);
       }
 
-      // Robot Ultra A (Refined Taste) & Ultra B (Regurgitate): auto-eat leftover floor weapons on portal exit!
+      // Robot Ultra A (Refined Taste) & Ultra B (Regurgitate): auto-eat leftover floor & sucked weapons on portal exit!
       if (player.mutant === 'robot' && (hasUltra(player, 'robot_a') || hasUltra(player, 'robot_b'))) {
         let ateAny = false;
         const isRegurgitate = hasUltra(player, 'robot_b');
-        for (let i = state.pickups.length - 1; i >= 0; i--) {
-          const pk = state.pickups[i]!;
-          if (pk.kind !== 'weapon') continue;
-          state.pickups.splice(i, 1);
+        const eatOneWeapon = (): void => {
           ateAny = true;
           const hpGain = hasTB ? 4 : 2;
           if (player.hp < player.maxHp) {
@@ -2174,6 +2582,19 @@ export function checkPortalTrigger(
             const bonusAmmo = rng.pick(NON_MELEE_AMMO_TYPES);
             addAmmoToPool(state, bonusAmmo, AMMO_PICKUP_AMOUNT[bonusAmmo]);
           }
+        };
+        for (let i = state.pickups.length - 1; i >= 0; i--) {
+          const pk = state.pickups[i]!;
+          if (pk.kind !== 'weapon') continue;
+          state.pickups.splice(i, 1);
+          eatOneWeapon();
+        }
+        const carriedWeapons = state.portalCarryover?.weapons;
+        if (carriedWeapons && carriedWeapons.length > 0) {
+          for (let i = 0; i < carriedWeapons.length; i++) {
+            eatOneWeapon();
+          }
+          carriedWeapons.length = 0;
         }
         if (ateAny) {
           emitEvent(state, {

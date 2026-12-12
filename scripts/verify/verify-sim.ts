@@ -513,8 +513,8 @@ function runCampaignProgressionSoak(): string {
         moveY = mv.my;
       }
 
-      // If blocked by a solid destructible prop (e.g. car/pillar) while pursuing a combat goal, fire ahead to clear path
-      if (stallTicks > 14 && hasCombatGoal && !state.portal.active) {
+      // If blocked by a solid destructible prop (e.g. car/pillar) while pursuing a combat goal or open portal, fire ahead to clear path
+      if (stallTicks > 14 && (hasCombatGoal || (state.portal.active && !state.portal.entered))) {
         aimX = state.player.x + moveX * 48;
         aimY = state.player.y + moveY * 48;
         shouldFire = true;
@@ -538,7 +538,8 @@ function runCampaignProgressionSoak(): string {
       assertSimInvariants(state, `campaign:${state.areaCode}@L${state.loop}`);
 
       const moved = Math.hypot(state.player.x - lastPlayerX, state.player.y - lastPlayerY);
-      stallTicks = moved < 0.35 && hasCombatGoal && !state.portal.entered ? stallTicks + 1 : 0;
+      const pursuingGoal = hasCombatGoal || (state.portal.active && !state.portal.entered);
+      stallTicks = moved < 0.35 && pursuingGoal ? stallTicks + 1 : 0;
       lastPlayerX = state.player.x;
       lastPlayerY = state.player.y;
     }

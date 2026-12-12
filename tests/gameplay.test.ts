@@ -37,6 +37,7 @@ import {
   stepPlayerAndCombat,
 } from '@/sim/combat';
 import {
+  PORTAL_WARP_TICKS,
   addRads,
   applyMutationSelection,
   drawMutationChoices,
@@ -409,7 +410,7 @@ describe('gameplay: All 9 Bosses & Full Progression Determinism', () => {
       if (bossId === 'nuclear_throne' || bossId === 'throne_ii') {
         state.player.x = state.portal.x;
         state.player.y = state.portal.y;
-        for (let k = 0; k < 40 && state.areaCode === cfg.area; k++) {
+        for (let k = 0; k < PORTAL_WARP_TICKS + 12 && state.areaCode === cfg.area; k++) {
           const selectIndex =
             state.phase === 'mutation_select' || state.phase === 'ultra_select' ? 0 : undefined;
           stepSimulation(
@@ -462,7 +463,7 @@ describe('gameplay: All 9 Bosses & Full Progression Determinism', () => {
     // Entering portal immediately offers mutation selection before loading 1-2
     radState.player.x = radState.portal.x;
     radState.player.y = radState.portal.y;
-    for (let t = 0; t < 35 && radState.phase !== 'mutation_select'; t++) {
+    for (let t = 0; t < PORTAL_WARP_TICKS + 12 && radState.phase !== 'mutation_select'; t++) {
       stepSimulation(radState, makeInput({ aimWorldX: radState.player.x, aimWorldY: radState.player.y }));
     }
     expect(radState.phase).toBe('mutation_select');
@@ -512,7 +513,7 @@ describe('gameplay: All 9 Bosses & Full Progression Determinism', () => {
     // Exiting portal without breaking the rad canister increments radCanisterSkipStreak (toward Hostile Horror at 2)
     canState.player.x = canState.portal.x;
     canState.player.y = canState.portal.y;
-    for (let t = 0; t < 35 && canState.areaCode === '1-1'; t++) {
+    for (let t = 0; t < PORTAL_WARP_TICKS + 12 && canState.areaCode === '1-1'; t++) {
       stepSimulation(canState, makeInput({ aimWorldX: canState.player.x, aimWorldY: canState.player.y }));
     }
     expect(canState.areaCode).toBe('1-2');
@@ -597,7 +598,7 @@ describe('gameplay: All 9 Bosses & Full Progression Determinism', () => {
 
     loopState.player.x = loopState.portal.x;
     loopState.player.y = loopState.portal.y;
-    for (let t = 0; t < 40 && loopState.areaCode === '7-3'; t++) {
+    for (let t = 0; t < PORTAL_WARP_TICKS + 12 && loopState.areaCode === '7-3'; t++) {
       const selectIndex =
         loopState.phase === 'mutation_select' || loopState.phase === 'ultra_select' ? 0 : undefined;
       stepSimulation(

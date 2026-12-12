@@ -1,10 +1,20 @@
-import type {
-  CasingEntity,
-  EnemyEntity,
-  FloorDecal,
-  PropKind,
-  SimEvent,
-  SimState,
+import {
+  PORTAL_CARRYOVER_MAX_PICKUPS,
+  PORTAL_CARRYOVER_MAX_WEAPONS,
+  PORTAL_CARRYOVER_SUCTION_RADIUS,
+  PORTAL_CHEST_PULL_RADIUS,
+  PORTAL_PULL_TICKS,
+  type CasingEntity,
+  type EnemyEntity,
+  type FloorDecal,
+  type PickupEntity,
+  type PortalCarryoverPickup,
+  type PortalCarryoverState,
+  type PortalCarryoverWeapon,
+  type PropEntity,
+  type PropKind,
+  type SimEvent,
+  type SimState,
 } from '@/contracts';
 import { carveCircle, moveCircleWithSlide } from '@/sim/collision/grid';
 
@@ -32,9 +42,11 @@ export interface PhysicsCombatHooks {
       isHeavy?: boolean;
     },
   ) => boolean;
+  capturePortalChest?: (state: SimState, prop: PropEntity) => boolean;
 }
 
 let defaultPhysicsCombatHooks: PhysicsCombatHooks | null = null;
+let defaultPortalChestHook: ((state: SimState, prop: PropEntity) => boolean) | null = null;
 
 /**
  * Registers the combat-layer damage pipeline for direct `stepPickups` / `stepPortal` callers
@@ -42,6 +54,106 @@ let defaultPhysicsCombatHooks: PhysicsCombatHooks | null = null;
  */
 export function registerDefaultPhysicsCombatHooks(hooks: PhysicsCombatHooks | null): void {
   defaultPhysicsCombatHooks = hooks;
+}
+
+/**
+ * Registers the progression-layer chest-capture handler for unopened chests dragged
+ * into the portal core while preserving the acyclic `core -> progression` boundary.
+ */
+export function registerDefaultPortalChestHook(
+  hook: ((state: SimState, prop: PropEntity) => boolean) | null,
+): void {
+  defaultPortalChestHook = hook;
+}
+
+export const PORTAL_CARRYOVER_CHEST_KINDS: ReadonlySet<PropKind> = new Set<PropKind>([
+  'weapon_chest',
+  'big_weapon_chest',
+  'ammo_chest',
+  'health_chest',
+  'pizza_chest',
+  'rad_canister',
+  'rad_maggot_canister',
+  'idpd_canister',
+]);
+
+export function ensurePortalCarryover(state: SimState): PortalCarryoverState {
+  if (!state.portalCarryover) {
+    state.portalCarryover = { weapons: [], pickups: [] };
+  }
+  return state.portalCarryover;
+}
+
+export function clearPortalCarryover(state: SimState): void {
+  state.portalCarryover = { weapons: [], pickups: [] };
+}
+
+export function addWeaponToPortalCarryover(
+  state: SimState,
+  item: PortalCarryoverWeapon,
+): boolean {
+  if (!item.weaponId) return false;
+  const carry = ensurePortalCarryover(state);
+  if (carry.weapons.length >= PORTAL_CARRYOVER_MAX_WEAPONS) {
+    return false;
+  }
+  carry.weapons.push({
+    weaponId: item.weaponId,
+    cursed: item.cursed ? true : undefined,
+    golden: item.golden || item.weaponId.startsWith('golden_') ? true : undefined,
+    value: Number.isFinite(item.value) ? Math.max(0, item.value) : 0,
+  });
+  return true;
+}
+
+export function addPickupToPortalCarryover(
+  state: SimState,
+  item: PortalCarryoverPickup,
+): boolean {
+  const carry = ensurePortalCarryover(state);
+  const safeVal = Number.isFinite(item.value) ? Math.max(1, Math.round(item.value)) : 1;
+  if (carry.pickups.length >= PORTAL_CARRYOVER_MAX_PICKUPS) {
+    // Consolidate overflow rads into an existing carried rad orb so rads are never lost at cap
+    if (item.kind === 'rad' || item.kind === 'big_rad') {
+      const existingRad = carry.pickups.find((p) => p.kind === 'big_rad' || p.kind === 'rad');
+      if (existingRad) {
+        existingRad.value += safeVal;
+        if (existingRad.value >= 10) {
+          existingRad.kind = 'big_rad';
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+  carry.pickups.push({
+    kind: item.kind,
+    value: safeVal,
+    ammoType: item.ammoType,
+    cursed: item.cursed || item.kind === 'cursed_ammo' ? true : undefined,
+  });
+  return true;
+}
+
+export function capturePickupIntoPortalCarryover(
+  state: SimState,
+  pk: PickupEntity,
+): boolean {
+  if (pk.kind === 'weapon') {
+    if (!pk.weaponId) return false;
+    return addWeaponToPortalCarryover(state, {
+      weaponId: pk.weaponId,
+      cursed: pk.cursed,
+      golden: pk.golden ?? (pk.weaponId.startsWith('golden_') || undefined),
+      value: pk.value,
+    });
+  }
+  return addPickupToPortalCarryover(state, {
+    kind: pk.kind,
+    value: pk.value,
+    ammoType: pk.ammoType,
+    cursed: pk.cursed || pk.kind === 'cursed_ammo',
+  });
 }
 
 const MAX_DECALS = 512;
@@ -391,8 +503,13 @@ export function stepPickups(state: SimState, hooks?: PhysicsCombatHooks): void {
     pk.prevY = pk.y;
     pk.animFrame = (pk.animFrame + 0.25) % 8;
 
-    // Non-weapon drops expire if they carry a positive finite lifeTicks timer
-    if (pk.kind !== 'weapon' && pk.lifeTicks > 0) {
+    const inGrace = (pk.pickupGraceTicks ?? 0) > 0;
+    if (inGrace) {
+      pk.pickupGraceTicks = Math.max(0, (pk.pickupGraceTicks ?? 0) - 1);
+    }
+
+    // Non-weapon drops expire if they carry a positive finite lifeTicks timer (paused during arrival scatter grace)
+    if (!inGrace && pk.kind !== 'weapon' && pk.lifeTicks > 0) {
       pk.lifeTicks -= 1;
       if (pk.lifeTicks <= 0) {
         if (pk.kind === 'cursed_ammo') {
@@ -491,6 +608,7 @@ export function stepPickups(state: SimState, hooks?: PhysicsCombatHooks): void {
                       player.hp = 0;
                       player.alive = false;
                       state.phase = 'game_over';
+                      clearPortalCarryover(state);
                       emitEvent(state, {
                         type: 'player_died',
                         cause: 'CURSED AMMO',
@@ -511,7 +629,7 @@ export function stepPickups(state: SimState, hooks?: PhysicsCombatHooks): void {
       }
     }
 
-    if (canAttract) {
+    if (canAttract && !inGrace) {
       const dx = player.x - pk.x;
       const dy = player.y - pk.y;
       const distSq = dx * dx + dy * dy;
@@ -728,6 +846,7 @@ export function stepPortal(state: SimState, hooks?: PhysicsCombatHooks): void {
                   pl.hp = 0;
                   pl.alive = false;
                   state.phase = 'game_over';
+                  clearPortalCarryover(state);
                   emitEvent(state, {
                     type: 'player_died',
                     cause: pl.lastDamageCause,
@@ -778,114 +897,283 @@ export function stepPortal(state: SimState, hooks?: PhysicsCombatHooks): void {
 
   // Smooth ~20-tick suction ramp
   const suctionRamp = 0.25 + 0.75 * Math.min(1, portal.timer / 20);
-  const captureDist = Math.max(10, portal.radius * 0.55);
+  const captureDist = Math.max(11, portal.radius * 0.6);
   const captureDistSq = captureDist * captureDist;
   const loosePullRadius = 80;
   const loosePullRadiusSq = loosePullRadius * loosePullRadius;
+  const carrySuctionRadiusSq = PORTAL_CARRYOVER_SUCTION_RADIUS * PORTAL_CARRYOVER_SUCTION_RADIUS;
+  const chestPullRadiusSq = PORTAL_CHEST_PULL_RADIUS * PORTAL_CHEST_PULL_RADIUS;
   let vacuumedRads = 0;
 
-  // 2. Smoothly vacuum loose rads into player XP, and gently pull nearby loose pickups/weapons
-  // toward the portal core (without ever deleting ammo/HP/weapons or breaking intact chests/canisters!)
+  // 2. Pull & capture player on contact first so pickups sucked in alongside the player enter portalCarryover!
+  const player = state.player;
+  if (player.alive) {
+    if (!portal.entered) {
+      const pdx = portal.x - player.x;
+      const pdy = portal.y - player.y;
+      const pDist = Math.hypot(pdx, pdy);
+      const pullRadius = Math.max(portal.radius * 3.5, 80);
+      const playerCaptureDist = Math.max(8, portal.radius * 0.65 + player.radius * 0.5);
+
+      if (pDist > 1e-6 && pDist <= pullRadius) {
+        const strength = (0.85 + (1 - pDist / pullRadius) * 2.25) * suctionRamp;
+        const pullStep = Math.min(pDist, strength);
+        const res = moveCircleWithSlide(
+          state.map,
+          player.x,
+          player.y,
+          (pdx / pDist) * pullStep,
+          (pdy / pDist) * pullStep,
+          player.radius,
+        );
+        player.x = res.x;
+        player.y = res.y;
+      }
+
+      const postDist = Math.hypot(portal.x - player.x, portal.y - player.y);
+      if (postDist <= playerCaptureDist) {
+        portal.entered = true;
+        portal.enterTicks = 1;
+        state.phase = 'portal_transition';
+        state.portalTransitionTicks = 1;
+        emitEvent(state, {
+          type: 'sfx',
+          sound: 'sndPortalClose',
+          x: portal.x,
+          y: portal.y,
+        });
+        emitEvent(state, { type: 'shake', trauma: 0.4 });
+      }
+    } else {
+      portal.enterTicks += 1;
+      state.portalTransitionTicks += 1;
+      player.x += (portal.x - player.x) * 0.25;
+      player.y += (portal.y - player.y) * 0.25;
+      if (state.phase === 'playing') {
+        state.phase = 'portal_transition';
+      }
+      if (portal.enterTicks === PORTAL_PULL_TICKS) {
+        emitEvent(state, {
+          type: 'particle',
+          kind: 'portal_clear',
+          x: portal.x,
+          y: portal.y,
+          vx: 0,
+          vy: 0,
+          color: '#d896ff',
+          size: 48,
+          life: 10,
+          sprite: 'sprPortalClear',
+        });
+      }
+    }
+  }
+
+  // 3. Pickup & Chest suction:
+  // - Before player enters (`!portal.entered`): vacuum loose rads into player XP, gently draw nearby
+  //   pickups/weapons toward the rim without removing them, and leave intact chests untouched.
+  // - During portal pull-in (`portal.entered`): dramatically swirl & pull loose weapons, ammo, medkits,
+  //   rads, and nearby unopened chests into the portal core, capturing them into `state.portalCarryover`!
+  if (!portal.entered) {
+    for (let i = state.pickups.length - 1; i >= 0; i--) {
+      const pk = state.pickups[i]!;
+      const dx = portal.x - pk.x;
+      const dy = portal.y - pk.y;
+      const distSq = dx * dx + dy * dy;
+
+      if (pk.kind === 'rad' || pk.kind === 'big_rad') {
+        if (distSq <= captureDistSq) {
+          state.player.rads += pk.value;
+          state.stats.radsCollected += pk.value;
+          vacuumedRads += pk.value;
+          emitEvent(state, {
+            type: 'sfx',
+            sound: 'sndRadPickup',
+            x: portal.x,
+            y: portal.y,
+            pitchJitter: 0.1,
+          });
+          state.pickups.splice(i, 1);
+          continue;
+        }
+
+        const dist = Math.sqrt(distSq);
+        const pullSpeed = (4.2 + (1 - Math.min(1, dist / 260)) * 5.8) * suctionRamp;
+        const step = Math.min(dist, pullSpeed);
+        const nx = dx / dist;
+        const ny = dy / dist;
+        pk.x += nx * step;
+        pk.y += ny * step;
+        pk.vx = nx * step;
+        pk.vy = ny * step;
+        continue;
+      }
+
+      // Gently draw loose ammo/HP/weapons/portal strikes within ~80px toward portal without erasing them
+      if (distSq > 100 && distSq <= loosePullRadiusSq) {
+        const dist = Math.sqrt(distSq);
+        const pullSpeed = (1.2 + (1 - dist / loosePullRadius) * 2.4) * suctionRamp;
+        const step = Math.min(dist - 10, pullSpeed);
+        if (step > 0) {
+          const nx = dx / dist;
+          const ny = dy / dist;
+          const res = moveCircleWithSlide(state.map, pk.x, pk.y, nx * step, ny * step, 4);
+          pk.x = res.x;
+          pk.y = res.y;
+        }
+      }
+    }
+
+    if (vacuumedRads > 0) {
+      rolloverPlayerRads(state);
+    }
+    return;
+  }
+
+  // Active portal pull-in vortex (`portal.entered === true`)
+  const pullProgress = Math.min(1, portal.enterTicks / Math.max(1, PORTAL_PULL_TICKS - 6));
+  const captureChestHook = combatHooks?.capturePortalChest ?? defaultPortalChestHook;
+
   for (let i = state.pickups.length - 1; i >= 0; i--) {
     const pk = state.pickups[i]!;
+    pk.prevX = pk.x;
+    pk.prevY = pk.y;
+    pk.animFrame = (pk.animFrame + 0.35) % 8;
+
     const dx = portal.x - pk.x;
     const dy = portal.y - pk.y;
     const distSq = dx * dx + dy * dy;
 
-    if (pk.kind === 'rad' || pk.kind === 'big_rad') {
-      if (distSq <= captureDistSq) {
-        state.player.rads += pk.value;
-        state.stats.radsCollected += pk.value;
-        vacuumedRads += pk.value;
+    if (distSq <= captureDistSq) {
+      capturePickupIntoPortalCarryover(state, pk);
+      state.pickups.splice(i, 1);
+      const sparkColor =
+        pk.kind === 'rad' || pk.kind === 'big_rad'
+          ? '#59ff66'
+          : pk.kind === 'hp'
+            ? '#ff4d57'
+            : pk.kind === 'ammo'
+              ? '#f5c742'
+              : pk.kind === 'cursed_ammo' || pk.cursed
+                ? '#d878ff'
+                : pk.kind === 'portal_strike'
+                  ? '#52a8ff'
+                  : pk.golden
+                    ? '#ffe066'
+                    : '#ffffff';
+      emitEvent(state, {
+        type: 'particle',
+        kind: 'portal_swirl',
+        x: portal.x,
+        y: portal.y,
+        vx: 0,
+        vy: 0,
+        color: sparkColor,
+        size: pk.kind === 'weapon' ? 5 : 3,
+        life: 8,
+      });
+      continue;
+    }
+
+    if (distSq <= carrySuctionRadiusSq) {
+      const dist = Math.sqrt(distSq);
+      const closeness = 1 - Math.min(1, dist / PORTAL_CARRYOVER_SUCTION_RADIUS);
+      const pullSpeed = (2.4 + closeness * 4.8) * (0.5 + pullProgress * 0.9);
+      const step = Math.min(dist, pullSpeed);
+      const dirX = dx / dist;
+      const dirY = dy / dist;
+      // Subtle vortex curve that tightens straight into the core as items approach
+      const swirl = Math.min(1, dist / 52) * 0.28;
+      const mvX = (dirX - dirY * swirl) * step;
+      const mvY = (dirY + dirX * swirl) * step;
+      if (pk.kind === 'rad' || pk.kind === 'big_rad' || dist <= portal.radius + 14) {
+        pk.x += mvX;
+        pk.y += mvY;
+      } else {
+        const res = moveCircleWithSlide(state.map, pk.x, pk.y, mvX, mvY, 3.5);
+        pk.x = res.x;
+        pk.y = res.y;
+      }
+      pk.vx = mvX;
+      pk.vy = mvY;
+    }
+  }
+
+  // Pull nearby unopened weapon/ammo/health chests (`<= PORTAL_CHEST_PULL_RADIUS`) into the portal core
+  // and pop their contents into `portalCarryover` so nothing dragged in vanishes!
+  // Intact rad_canister / rad_maggot_canister are only popped if actually dragged into the portal core
+  // (`<= portal.radius`) so leaving a rad canister untouched nearby still preserves Horror's radCanisterSkipStreak.
+  if (portal.enterTicks <= PORTAL_PULL_TICKS) {
+    for (let i = state.props.length - 1; i >= 0; i--) {
+      const prop = state.props[i]!;
+      if (prop.opened || prop.mimic || prop.hp <= 0) continue;
+      if (!PORTAL_CARRYOVER_CHEST_KINDS.has(prop.kind)) continue;
+
+      const dx = portal.x - prop.x;
+      const dy = portal.y - prop.y;
+      const distSq = dx * dx + dy * dy;
+      const isRadCanister = prop.kind === 'rad_canister' || prop.kind === 'rad_maggot_canister';
+
+      if (isRadCanister) {
+        const radCoreDist = Math.min(portal.radius, 18);
+        if (distSq <= radCoreDist * radCoreDist) {
+          if (captureChestHook) {
+            captureChestHook(state, prop);
+          } else {
+            prop.opened = true;
+            state.props.splice(i, 1);
+          }
+          emitEvent(state, {
+            type: 'particle',
+            kind: 'portal_swirl',
+            x: portal.x,
+            y: portal.y,
+            vx: 0,
+            vy: 0,
+            color: '#59ff66',
+            size: 6,
+            life: 10,
+          });
+        }
+        continue;
+      }
+
+      if (distSq > chestPullRadiusSq) continue;
+
+      const chestCaptureDist = captureDist + prop.radius * 0.55;
+      if (distSq <= chestCaptureDist * chestCaptureDist) {
+        if (captureChestHook) {
+          captureChestHook(state, prop);
+        } else {
+          prop.opened = true;
+          state.props.splice(i, 1);
+        }
         emitEvent(state, {
-          type: 'sfx',
-          sound: 'sndRadPickup',
+          type: 'particle',
+          kind: 'portal_swirl',
           x: portal.x,
           y: portal.y,
-          pitchJitter: 0.1,
+          vx: 0,
+          vy: 0,
+          color: '#ffe066',
+          size: 6,
+          life: 10,
         });
-        state.pickups.splice(i, 1);
         continue;
       }
 
       const dist = Math.sqrt(distSq);
-      const pullSpeed = (4.2 + (1 - Math.min(1, dist / 260)) * 5.8) * suctionRamp;
-      const step = Math.min(dist, pullSpeed);
-      const nx = dx / dist;
-      const ny = dy / dist;
-      pk.x += nx * step;
-      pk.y += ny * step;
-      pk.vx = nx * step;
-      pk.vy = ny * step;
-      continue;
-    }
-
-    // Gently draw loose ammo/HP/weapons/portal strikes within ~80px toward portal without erasing them
-    if (distSq > 100 && distSq <= loosePullRadiusSq) {
-      const dist = Math.sqrt(distSq);
-      const pullSpeed = (1.2 + (1 - dist / loosePullRadius) * 2.4) * suctionRamp;
-      const step = Math.min(dist - 10, pullSpeed);
-      if (step > 0) {
-        const nx = dx / dist;
-        const ny = dy / dist;
-        const res = moveCircleWithSlide(state.map, pk.x, pk.y, nx * step, ny * step, 4);
-        pk.x = res.x;
-        pk.y = res.y;
-      }
-    }
-  }
-
-  if (vacuumedRads > 0) {
-    rolloverPlayerRads(state);
-  }
-
-  // 3. Pull and capture player on contact (never auto-vacuum unopened chests/rad canisters!)
-  const player = state.player;
-  if (!player.alive) return;
-
-  if (!portal.entered) {
-    const dx = portal.x - player.x;
-    const dy = portal.y - player.y;
-    const dist = Math.hypot(dx, dy);
-    const pullRadius = Math.max(portal.radius * 3.5, 80);
-    const playerCaptureDist = Math.max(8, portal.radius * 0.65 + player.radius * 0.5);
-
-    if (dist > 1e-6 && dist <= pullRadius) {
-      const strength = (0.85 + (1 - dist / pullRadius) * 2.25) * suctionRamp;
-      const pullStep = Math.min(dist, strength);
+      const step = Math.min(dist, 1.15 + pullProgress * 2.15);
       const res = moveCircleWithSlide(
         state.map,
-        player.x,
-        player.y,
-        (dx / dist) * pullStep,
-        (dy / dist) * pullStep,
-        player.radius,
+        prop.x,
+        prop.y,
+        (dx / dist) * step,
+        (dy / dist) * step,
+        Math.min(6, prop.radius * 0.65),
       );
-      player.x = res.x;
-      player.y = res.y;
-    }
-
-    const postDist = Math.hypot(portal.x - player.x, portal.y - player.y);
-    if (postDist <= playerCaptureDist) {
-      portal.entered = true;
-      portal.enterTicks = 1;
-      state.phase = 'portal_transition';
-      state.portalTransitionTicks = 1;
-      emitEvent(state, {
-        type: 'sfx',
-        sound: 'sndPortalClose',
-        x: portal.x,
-        y: portal.y,
-      });
-      emitEvent(state, { type: 'shake', trauma: 0.4 });
-    }
-  } else {
-    portal.enterTicks += 1;
-    state.portalTransitionTicks += 1;
-    player.x += (portal.x - player.x) * 0.35;
-    player.y += (portal.y - player.y) * 0.35;
-    if (state.phase === 'playing') {
-      state.phase = 'portal_transition';
+      prop.x = res.x;
+      prop.y = res.y;
     }
   }
 }

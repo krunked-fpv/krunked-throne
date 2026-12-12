@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_MUSIC_VOLUME,
+  DEFAULT_TARGET_FPS,
+  DEFAULT_WIDESCREEN,
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH_16_9,
   LOGICAL_WIDTH_4_3,
@@ -21,6 +23,8 @@ import {
   ALL_MUTANT_IDS,
   DEFAULT_UI_DATA_PROVIDER,
   LEGACY_DEFAULT_MUSIC_VOLUME,
+  LEGACY_DEFAULT_TARGET_FPS,
+  LEGACY_DEFAULT_WIDESCREEN,
   LEGACY_SAVE_STORAGE_KEY,
   MenuSystem,
   SAVE_STORAGE_KEY,
@@ -199,19 +203,80 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
     expect(smNode.getData().selectedMutant).toBe('yv');
   });
 
-  it('uses krunked_throne_save_v1 storage key and defaults to 120 FPS (classic30Fps=false)', () => {
+  it('uses krunked_throne_save_v1 storage key and defaults to 16:9 widescreen & UNCAPPED (0) FPS', () => {
     expect(SAVE_STORAGE_KEY).toBe('krunked_throne_save_v1');
     expect(LEGACY_SAVE_STORAGE_KEY).toBe('nt_cleanroom_save_v1');
+    expect(DEFAULT_WIDESCREEN).toBe(true);
+    expect(DEFAULT_TARGET_FPS).toBe(0);
 
     const def = createDefaultSaveData();
-    expect(def.render.targetFps).toBe(120);
+    expect(def.renderDefaults16x9UncappedMigrated).toBe(true);
+    expect(def.render.widescreen).toBe(true);
+    expect(def.render.targetFps).toBe(0);
     expect(def.render.classic30Fps).toBe(false);
+    expect(def.render.smoothInterpolation).toBe(true);
 
     const storage = new MockStorage();
     const sm = new SaveManager(storage);
-    expect(sm.getData().render.targetFps).toBe(120);
+    expect(sm.getData().render.widescreen).toBe(true);
+    expect(sm.getData().render.targetFps).toBe(0);
     expect(sm.getData().render.classic30Fps).toBe(false);
     expect(sm.wasRecoveredFromCorruption()).toBe(false);
+  });
+
+  it('migrates legacy 4:3 + 120 FPS defaults once to 16:9 + UNCAPPED while preserving explicit user choices', () => {
+    // 1. Pre-migration save sitting on untouched legacy defaults (4:3, 120 FPS) upgrades cleanly & persists flag
+    const legacyDefaultStorage = new MockStorage();
+    legacyDefaultStorage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        musicVolumeDefaultMigrated: true,
+        render: {
+          widescreen: LEGACY_DEFAULT_WIDESCREEN,
+          targetFps: LEGACY_DEFAULT_TARGET_FPS,
+          classic30Fps: false,
+          smoothInterpolation: true,
+          screenShakeScale: 1,
+          crosshairStyle: 0,
+          showFps: false,
+          pixelSnap: false,
+        },
+      }),
+    );
+    const smMigrated = new SaveManager(legacyDefaultStorage);
+    expect(smMigrated.getData().render.widescreen).toBe(true);
+    expect(smMigrated.getData().render.targetFps).toBe(0);
+    expect(smMigrated.getData().render.classic30Fps).toBe(false);
+    expect(smMigrated.getData().render.smoothInterpolation).toBe(true);
+    expect(smMigrated.getData().renderDefaults16x9UncappedMigrated).toBe(true);
+
+    const persisted = JSON.parse(legacyDefaultStorage.getItem(SAVE_STORAGE_KEY)!);
+    expect(persisted.render.widescreen).toBe(true);
+    expect(persisted.render.targetFps).toBe(0);
+    expect(persisted.renderDefaults16x9UncappedMigrated).toBe(true);
+
+    // 2. Post-migration explicit choices of 4:3 (widescreen: false) and 120 FPS are preserved across reloads
+    smMigrated.updateRender({ widescreen: false, targetFps: 120 });
+    const reloadedManual = new SaveManager(legacyDefaultStorage);
+    expect(reloadedManual.getData().render.widescreen).toBe(false);
+    expect(reloadedManual.getData().render.targetFps).toBe(120);
+
+    // 3. Pre-migration explicit non-default FPS choices (30 / 60 / 90) are preserved untouched
+    for (const explicitFps of [30, 60, 90] as const) {
+      const storage = new MockStorage();
+      storage.setItem(
+        SAVE_STORAGE_KEY,
+        JSON.stringify({
+          version: 1,
+          render: { widescreen: true, targetFps: explicitFps, classic30Fps: explicitFps === 30 },
+        }),
+      );
+      const sm = new SaveManager(storage);
+      expect(sm.getData().render.targetFps).toBe(explicitFps);
+      expect(sm.getData().render.widescreen).toBe(true);
+      expect(sm.getData().render.classic30Fps).toBe(explicitFps === 30);
+    }
   });
 
   it('cycles and updates targetFps across 30/60/90/120/uncapped with synced classic30Fps and storage round-trip', () => {
@@ -224,10 +289,10 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
     expect(formatTargetFpsLabel(120)).toContain('120');
     expect(formatTargetFpsLabel(0)).toContain('UNCAPPED');
 
-    // Full cycle starting from default 120: 120 -> 0 (uncapped) -> 30 -> 60 -> 90 -> 120
-    const expectedSequence: TargetFps[] = [0, 30, 60, 90, 120];
+    // Full cycle starting from default 0 (UNCAPPED): 0 -> 30 -> 60 -> 90 -> 120 -> 0
+    const expectedSequence: TargetFps[] = [30, 60, 90, 120, 0];
     let current = sm.getData().render.targetFps;
-    expect(current).toBe(120);
+    expect(current).toBe(0);
 
     for (const expectedFps of expectedSequence) {
       current = cycleTargetFps(current);
@@ -246,13 +311,13 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
       expect(reloaded.getData().render.classic30Fps).toBe(expectedFps === 30);
     }
 
-    // Legacy classic30Fps toggle still stays synced with targetFps
+    // Legacy classic30Fps toggle still stays synced with targetFps (returns to default 0 UNCAPPED)
     sm.updateRender({ classic30Fps: true });
     expect(sm.getData().render.targetFps).toBe(30);
     expect(sm.getData().render.classic30Fps).toBe(true);
 
     sm.updateRender({ classic30Fps: false });
-    expect(sm.getData().render.targetFps).toBe(120);
+    expect(sm.getData().render.targetFps).toBe(0);
     expect(sm.getData().render.classic30Fps).toBe(false);
 
     // String 'uncapped' migrates to 0, and invalid targetFps values in untrusted payloads sanitize cleanly
@@ -265,7 +330,7 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
       classic30Fps: false,
     });
     expect(validateSaveData({ render: { targetFps: 75 } }).render).toMatchObject({
-      targetFps: 120,
+      targetFps: 0,
       classic30Fps: false,
     });
     expect(
@@ -321,19 +386,20 @@ describe('ui-save: SaveManager Persistence & Corruption Recovery', () => {
     expect(reloaded.getData().render.classic30Fps).toBe(false);
     expect(reloaded.getData().selectedMutant).toBe('robot');
 
-    // Legacy key with classic30Fps: false defaults to targetFps: 120
-    const storage120 = new MockStorage();
-    storage120.setItem(
+    // Legacy key with classic30Fps: false upgrades to canonical default targetFps: 0 (UNCAPPED) & widescreen: true
+    const storageUncapped = new MockStorage();
+    storageUncapped.setItem(
       LEGACY_SAVE_STORAGE_KEY,
       JSON.stringify({
         version: 1,
         render: { classic30Fps: false },
       }),
     );
-    const sm120 = new SaveManager(storage120);
-    expect(sm120.wasRecoveredFromCorruption()).toBe(false);
-    expect(sm120.getData().render.targetFps).toBe(120);
-    expect(sm120.getData().render.classic30Fps).toBe(false);
+    const smUncapped = new SaveManager(storageUncapped);
+    expect(smUncapped.wasRecoveredFromCorruption()).toBe(false);
+    expect(smUncapped.getData().render.targetFps).toBe(0);
+    expect(smUncapped.getData().render.widescreen).toBe(true);
+    expect(smUncapped.getData().render.classic30Fps).toBe(false);
 
     // Older 12-mutant save migrates cleanly to 14-mutant schema without losing earned progress
     const migratedV1 = validateSaveData({

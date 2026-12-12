@@ -2,6 +2,7 @@ import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH_16_9,
   LOGICAL_WIDTH_4_3,
+  PORTAL_PULL_TICKS,
   TILE_SIZE,
   TileType,
   type AmmoType,
@@ -783,7 +784,14 @@ export class GameRenderer {
   private meleeSwingAnims: [number, number] = [0, 0];
   private wasShielding = false;
   private shieldDisappearTicks = 0;
-  private logicalWidth = LOGICAL_WIDTH_4_3;
+  private wasInPortalTransition = false;
+  private arrivalPortalTicks = 0;
+  private arrivalPortalMaxTicks = 16;
+  private arrivalPortalX = 0;
+  private arrivalPortalY = 0;
+  private arrivalPortalColorA = '#ebd0ff';
+  private arrivalPortalColorB = '#b86bff';
+  private logicalWidth = LOGICAL_WIDTH_16_9;
   private logicalHeight = LOGICAL_HEIGHT;
   private renderScale = 1;
   private renderTimeSec = 0;
@@ -1658,10 +1666,20 @@ export class GameRenderer {
           break;
         }
 
-        case 'area_change':
+        case 'area_change': {
+          const fromPortal = this.wasInPortalTransition && Boolean(state && state.tick > 0);
+          this.wasInPortalTransition = false;
           this.lastMapRef = null;
           this.resetLevelFx(state);
+          if (fromPortal && state) {
+            this.arrivalPortalTicks = this.arrivalPortalMaxTicks;
+            this.arrivalPortalX = state.map.spawnX;
+            this.arrivalPortalY = state.map.spawnY;
+          } else {
+            this.arrivalPortalTicks = 0;
+          }
           break;
+        }
 
         default:
           break;
@@ -1862,8 +1880,32 @@ export class GameRenderer {
       this.hasPresentationAim = true;
     }
 
-    // Subtle Boss Intro camera focus beat (pans gently ~30% toward boss, then glides back)
-    if (state.boss && !state.boss.defeated && state.boss.introTicks > 10) {
+    // Track portal transition camera focus & arrival portal ring decay
+    if (this.arrivalPortalTicks > 0) {
+      this.arrivalPortalTicks = Math.max(0, this.arrivalPortalTicks - ticks);
+    }
+
+    if (state.phase === 'portal_transition' && state.portal.active && state.portal.entered) {
+      this.wasInPortalTransition = true;
+      const target = state.portal.targetArea;
+      if (target === 'vault') {
+        this.arrivalPortalColorA = '#b8ffd0';
+        this.arrivalPortalColorB = '#47f084';
+      } else if (target === '$$$') {
+        this.arrivalPortalColorA = '#fff5a8';
+        this.arrivalPortalColorB = '#f5c838';
+      } else if (target === '1-?' || target === 'hq-1' || target === 'hq-2' || target === 'hq-3') {
+        this.arrivalPortalColorA = '#bae8ff';
+        this.arrivalPortalColorB = '#38c8ff';
+      } else {
+        this.arrivalPortalColorA = '#ebd0ff';
+        this.arrivalPortalColorB = '#b86bff';
+      }
+      const ticksIn = Math.max(state.portal.enterTicks || 0, state.portalTransitionTicks || 0);
+      const focusFrac = Math.min(1, ticksIn / 14);
+      this.camera.setFocusBias(state.portal.x, state.portal.y, 0.65 * focusFrac);
+    } else if (state.boss && !state.boss.defeated && state.boss.introTicks > 10) {
+      // Subtle Boss Intro camera focus beat (pans gently ~30% toward boss, then glides back)
       let bossEnt: EnemyEntity | undefined;
       for (let i = 0; i < state.enemies.length; i++) {
         if (state.enemies[i]!.id === state.boss.entityId) {
@@ -2368,6 +2410,8 @@ export class GameRenderer {
     this.renderPickups(ctx, state, state.pickups, state.tick, worldSnap, alpha, activeScale);
     if (state.portal.active) {
       this.renderPortal(ctx, state, true);
+    } else if (this.arrivalPortalTicks > 0) {
+      this.renderArrivalPortal(ctx, state);
     }
 
     // ------------------------------------------------------------------------
@@ -3374,6 +3418,17 @@ export class GameRenderer {
         }
       }
 
+      // Crisp 1x arrival shimmer glint on carried-over items popping out of the arrival portal
+      if ((pk.pickupGraceTicks ?? 0) > 0 && Math.floor(tick / 2) % 2 === 0) {
+        ctx.save();
+        const gx = Math.round(pkPos.x);
+        const gy = Math.round(py);
+        ctx.fillStyle = '#f2dcff';
+        ctx.fillRect(gx - 2, gy - 6, 5, 1);
+        ctx.fillRect(gx, gy - 8, 1, 5);
+        ctx.restore();
+      }
+
       // Drifting purple cursed smoke wisps rising from cursed weapons & cursed ammo pickups
       if (pk.cursed || isCursedAmmo) {
         ctx.save();
@@ -3435,30 +3490,44 @@ export class GameRenderer {
 
     // Outer swirling crisp pixel-hard vortex aura discs (zero blurry radial gradients!)
     ctx.save();
-    const outerR = Math.round(Math.max(16, Math.min(24, portal.radius + Math.sin(state.tick * 0.3) * 2)));
+    const ticksIn = portal.entered
+      ? Math.max(portal.enterTicks || 0, state.portalTransitionTicks || 0)
+      : 0;
+    const closingTicks = 10;
+    const collapseFrac =
+      portal.entered && ticksIn > PORTAL_PULL_TICKS - closingTicks
+        ? Math.max(0, Math.min(1, (ticksIn - (PORTAL_PULL_TICKS - closingTicks)) / closingTicks))
+        : 0;
+    const pullBoost = portal.entered ? 1 + Math.min(0.35, (ticksIn / Math.max(1, PORTAL_PULL_TICKS)) * 0.35) : 1;
+    const baseOuterR = Math.max(16, Math.min(24, portal.radius + Math.sin(state.tick * 0.3) * 2)) * pullBoost;
+    const outerR = Math.max(3, Math.round(baseOuterR * (1 - collapseFrac * 0.78)));
     ctx.fillStyle = outerGlowCol;
-    ctx.globalAlpha = 0.45;
+    ctx.globalAlpha = 0.45 + (portal.entered ? 0.12 : 0);
     fillPixelDisc(ctx, px, py, outerR);
     ctx.fillStyle = coreGlowCol;
-    ctx.globalAlpha = 0.55;
-    fillPixelDisc(ctx, px, py, Math.max(6, Math.round(outerR * 0.45)));
+    ctx.globalAlpha = 0.55 + (portal.entered ? 0.18 : 0);
+    fillPixelDisc(ctx, px, py, Math.max(3, Math.round(outerR * (0.45 + collapseFrac * 0.2))));
     ctx.globalAlpha = 1;
 
     // Crisp pixel-stepped animated suction rings (zero smooth anti-aliased ctx.arc!)
-    for (let r = 0; r < 3; r++) {
-      const phase = (this.renderTimeSec * 1.45 + r / 3) % 1;
-      const ringR = Math.max(3, Math.round(outerR * 1.4 * (1 - phase)));
-      ctx.globalAlpha = Math.min(0.65, 0.55 * phase);
+    const ringCount = portal.entered ? 4 : 3;
+    const ringSpeed = portal.entered ? 2.25 : 1.45;
+    for (let r = 0; r < ringCount; r++) {
+      const phase = (this.renderTimeSec * ringSpeed + r / ringCount) % 1;
+      const ringR = Math.max(3, Math.round(outerR * (portal.entered ? 1.85 : 1.4) * (1 - phase)));
+      ctx.globalAlpha = Math.min(0.75, 0.58 * phase);
       ctx.fillStyle = r === 0 ? ringColA : ringColB;
       drawPixelRing(ctx, px, py, ringR, 1, 4, (state.tick + r * 3) & 7);
     }
 
     // Deterministic zero-GC spiraling suction debris & energy shards
     const t = this.renderTimeSec;
-    for (let d = 0; d < 12; d++) {
-      const prog = (t * (0.95 + (d % 3) * 0.25) + d * 0.21) % 1;
-      const dist = (1 - prog * prog) * (outerR * 2.3);
-      const ang = d * 1.618 * Math.PI + prog * 4.4;
+    const shardCount = portal.entered ? 18 : 12;
+    const shardSpeedMult = portal.entered ? 1.55 : 1;
+    for (let d = 0; d < shardCount; d++) {
+      const prog = (t * (0.95 + (d % 3) * 0.25) * shardSpeedMult + d * 0.17) % 1;
+      const dist = (1 - prog * prog) * (outerR * (portal.entered ? 3.1 : 2.3));
+      const ang = d * 1.618 * Math.PI + prog * (portal.entered ? 6.2 : 4.4);
       const dx = Math.round(px + Math.cos(ang) * dist);
       const dy = Math.round(py + Math.sin(ang) * dist);
       const sz = d % 3 === 0 ? 2 : 1;
@@ -3498,20 +3567,62 @@ export class GameRenderer {
 
     const drew = this.sprites.draw(ctx, portalSpr, px, py, {
       frame,
-      rotation: state.tick * 0.08,
+      rotation: state.tick * (portal.entered ? 0.16 : 0.08),
+      scaleX: collapseFrac > 0 ? Math.max(0.2, 1 - collapseFrac * 0.8) : 1,
+      scaleY: collapseFrac > 0 ? Math.max(0.2, 1 - collapseFrac * 0.8) : 1,
       tintColor,
       pixelSnap,
     });
     if (!drew) {
       const darkCore = isVault ? '#145e32' : isOasis ? '#12548a' : isHq ? '#16358c' : '#5a1e8c';
       const midCore = isVault ? '#48f085' : isOasis ? '#3ec4ff' : isHq ? '#4f9eff' : '#c46bff';
+      const coreScale = Math.max(0.25, 1 - collapseFrac * 0.75);
       ctx.fillStyle = darkCore;
-      drawPixelDisc(ctx, px, py, 13);
+      drawPixelDisc(ctx, px, py, Math.max(3, Math.round(13 * coreScale)));
       ctx.fillStyle = midCore;
-      drawPixelDisc(ctx, px, py, 8);
+      drawPixelDisc(ctx, px, py, Math.max(2, Math.round(8 * coreScale)));
       ctx.fillStyle = '#ffffff';
-      drawPixelDisc(ctx, px, py, 4);
+      drawPixelDisc(ctx, px, py, Math.max(1, Math.round(4 * coreScale)));
     }
+  }
+
+  /**
+   * Brief 1x closing arrival-portal ring rendered under spawn as the player and any
+   * carried-over items materialize into the new area (purely cosmetic, zero control delay).
+   */
+  private renderArrivalPortal(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    state: SimState,
+  ): void {
+    const frac = Math.max(0, Math.min(1, this.arrivalPortalTicks / Math.max(1, this.arrivalPortalMaxTicks)));
+    if (frac <= 0) return;
+    const ax = Math.round(this.arrivalPortalX);
+    const ay = Math.round(this.arrivalPortalY);
+    const outerR = Math.max(2, Math.round(22 * frac));
+
+    ctx.save();
+    ctx.fillStyle = this.arrivalPortalColorB;
+    ctx.globalAlpha = 0.28 * frac;
+    fillPixelDisc(ctx, ax, ay, outerR);
+    ctx.fillStyle = this.arrivalPortalColorA;
+    ctx.globalAlpha = 0.65 * frac;
+    drawPixelRing(ctx, ax, ay, outerR, 1, 3, state.tick & 7);
+    if (outerR > 7) {
+      ctx.fillStyle = '#ffffff';
+      ctx.globalAlpha = 0.55 * frac;
+      drawPixelRing(ctx, ax, ay, Math.max(3, Math.round(outerR * 0.55)), 1, 0, 0);
+    }
+    const burst = 1 - frac;
+    for (let d = 0; d < 8; d++) {
+      const ang = d * (Math.PI / 4) + burst * 1.4;
+      const dist = 5 + burst * 26;
+      const sx = Math.round(ax + Math.cos(ang) * dist);
+      const sy = Math.round(ay + Math.sin(ang) * dist);
+      ctx.fillStyle = d % 2 === 0 ? this.arrivalPortalColorA : this.arrivalPortalColorB;
+      ctx.globalAlpha = frac * 0.85;
+      ctx.fillRect(sx, sy, 2, 2);
+    }
+    ctx.restore();
   }
 
   private renderProp(
@@ -5782,8 +5893,9 @@ export class GameRenderer {
       ctx.restore();
     }
 
-    // 4. Initial 3-tick portal suction edge vignette (ticksIn < 4).
-    // Full-screen GENERATING... portal vortex is rendered cleanly by hud.ts from ticksIn >= 4 (no dead legacy card overdraw!).
+    // 4. In-world portal pull-in suction edge vignette (ticksIn < PORTAL_PULL_TICKS).
+    // Stays light while loose weapons/pickups/chests visibly swirl into the vortex, then tightens
+    // cleanly over the final 10 ticks into the full-screen inter-world warp beat rendered by hud.ts!
     const suppressPortalBorder =
       state.phase === 'mutation_select' ||
       state.phase === 'ultra_select' ||
@@ -5791,9 +5903,14 @@ export class GameRenderer {
       state.phase === 'victory_throne';
     if (state.portal.active && state.portal.entered && !suppressPortalBorder) {
       const ticksIn = Math.max(state.portal.enterTicks || 0, state.portalTransitionTicks || 0);
-      if (ticksIn < 4) {
-        const warp = Math.min(1, Math.max(1, ticksIn) / 4);
-        const border = Math.round(4 + warp * 8);
+      if (ticksIn < PORTAL_PULL_TICKS) {
+        const pullFrac = Math.min(1, Math.max(0, ticksIn) / Math.max(1, PORTAL_PULL_TICKS));
+        const closingStart = PORTAL_PULL_TICKS - 10;
+        const closeFrac =
+          ticksIn >= closingStart
+            ? Math.min(1, (ticksIn - closingStart) / 10)
+            : 0;
+        const border = Math.round(3 + pullFrac * 5 + closeFrac * 18);
         const target = state.portal.targetArea;
         const borderRgb =
           target === 'vault'
@@ -5804,7 +5921,7 @@ export class GameRenderer {
                 ? '30, 102, 195'
                 : '110, 32, 185';
         ctx.save();
-        ctx.fillStyle = `rgba(${borderRgb}, ${(0.22 + warp * 0.25).toFixed(3)})`;
+        ctx.fillStyle = `rgba(${borderRgb}, ${(0.18 + pullFrac * 0.22 + closeFrac * 0.42).toFixed(3)})`;
         ctx.fillRect(0, 0, w, border);
         ctx.fillRect(0, h - border, w, border);
         ctx.fillRect(0, border, border, h - border * 2);
@@ -6523,7 +6640,9 @@ export class GameRenderer {
       state.phase === 'ultra_select' ||
       state.phase === 'game_over' ||
       state.phase === 'victory_throne' ||
-      (state.portal.active && state.portal.entered && Math.max(state.portal.enterTicks || 0, state.portalTransitionTicks || 0) >= 4)
+      (state.portal.active &&
+        state.portal.entered &&
+        Math.max(state.portal.enterTicks || 0, state.portalTransitionTicks || 0) >= PORTAL_PULL_TICKS)
     ) {
       return;
     }

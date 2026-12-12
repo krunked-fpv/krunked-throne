@@ -1,4 +1,13 @@
-import type { AmmoType, GamepadFamily, RenderSettings, SimState, UltraId } from '@/contracts';
+import {
+  DEFAULT_TARGET_FPS,
+  PORTAL_PULL_TICKS,
+  PORTAL_WARP_BEAT_TICKS,
+  type AmmoType,
+  type GamepadFamily,
+  type RenderSettings,
+  type SimState,
+  type UltraId,
+} from '@/contracts';
 import type { AssetBundle } from '@/assets';
 import { getGamepadGlyphs } from '@/input';
 import { BitmapFontRenderer } from '@/render/bitmap-font';
@@ -58,10 +67,46 @@ export function resolveUltraRadCap(ultra: UltraId | null | undefined): number {
 }
 
 /**
- * Smoothly scales Portal `GENERATING...` percentage across ticksIn = 4..24 (Bug #15b).
+ * Smoothly scales Portal `GENERATING...` percentage across the inter-world warp beat
+ * (`ticksIn = PORTAL_PULL_TICKS .. PORTAL_PULL_TICKS + PORTAL_WARP_BEAT_TICKS`).
  */
 export function computePortalGeneratingPercent(ticksIn: number): number {
-  return Math.max(0, Math.min(100, Math.floor(((ticksIn - 4) / 20) * 100)));
+  return Math.max(
+    0,
+    Math.min(
+      100,
+      Math.floor(((ticksIn - PORTAL_PULL_TICKS) / Math.max(1, PORTAL_WARP_BEAT_TICKS)) * 100),
+    ),
+  );
+}
+
+/**
+ * Formats the crisp retro inter-world warp area title callout (e.g. `2-1 SEWERS`,
+ * `3-1 SCRAPYARD`, `L1 1-1 DESERT`, `1-? OASIS`, `CROWN VAULT`, `$$$ Y.V.'S CRIB`).
+ */
+export function formatPortalAreaCallout(
+  areaCode: string,
+  areaName: string | undefined,
+  nextLoop: number = 0,
+): string {
+  const loopPrefix = nextLoop > 0 ? `L${nextLoop} ` : '';
+  const cleanCode = areaCode.trim();
+  const upperName = (areaName ?? '').trim().toUpperCase();
+  if (!upperName) {
+    return `${loopPrefix}${cleanCode.toUpperCase()}`;
+  }
+  if (cleanCode === 'vault' || cleanCode.startsWith('hq-')) {
+    return `${loopPrefix}${upperName}`;
+  }
+  const codeUpper = cleanCode.toUpperCase();
+  const suffix = ` ${codeUpper}`;
+  const stripped = upperName.endsWith(suffix)
+    ? upperName.slice(0, upperName.length - suffix.length).trim()
+    : upperName;
+  if (!stripped || stripped === codeUpper) {
+    return `${loopPrefix}${codeUpper}`;
+  }
+  return `${loopPrefix}${codeUpper} ${stripped}`;
 }
 
 export const BOSS_INTRO_MAX_TICKS = 45;
@@ -1124,10 +1169,10 @@ export class HudRenderer {
     const gamepadFamily: GamepadFamily = hud.gamepadFamily ?? 'generic';
     ctx.imageSmoothingEnabled = false;
 
-    // Portal Transition / Generating Screen (matches video 00:04, 00:17, 00:33)
+    // Inter-world Portal Warp / Generating Screen (begins right as the pull-in vortex closes at PORTAL_PULL_TICKS)
     if (state.portal.active && state.portal.entered) {
       const ticksIn = Math.max(state.portal.enterTicks || 0, state.portalTransitionTicks || 0);
-      if (ticksIn >= 4) {
+      if (ticksIn >= PORTAL_PULL_TICKS) {
         this.renderPortalTransition(ctx, state, width, height, inputMode, gamepadFamily);
         return;
       }
@@ -1228,36 +1273,46 @@ export class HudRenderer {
     }, 60, width);
 
     // 3. Centered `GENERATING... 064%`
-    this.fonts.draw(ctx, `GENERATING... ${pctStr}%`, cx, 78, 'fntM1', {
+    this.fonts.draw(ctx, `GENERATING... ${pctStr}%`, cx, 66, 'fntM1', {
       align: 'center',
       color: '#ffffff',
       outline: true,
     });
 
-    // 4. Two jagged black ink-splat strokes holding area code (left) & [skull] kills (right)
-    const targetCode =
-      state.portal.nextLoop > 0
-        ? `L${state.portal.nextLoop} ${state.portal.targetArea}`
-        : state.portal.targetArea;
-    const badgeY = 95;
-    const leftSplatX = cx - 76;
-    const rightSplatX = cx + 14;
-    drawInkSplatBanner(ctx, leftSplatX, badgeY, 54, 12, 11);
-    drawInkSplatBanner(ctx, rightSplatX, badgeY, 60, 12, 29);
-
-    this.fonts.draw(ctx, targetCode, leftSplatX + 27, badgeY + 2, 'fntM1', {
+    // 4. Prominent jagged black ink-splat area title callout (e.g. `2-1 SEWERS`, `3-1 SCRAPYARD`) + kills splat
+    const targetArea = this.data.getArea(state.portal.targetArea);
+    const areaCallout = formatPortalAreaCallout(
+      state.portal.targetArea,
+      targetArea?.name,
+      state.portal.nextLoop,
+    );
+    const calloutStyle = resolvePortalIndicatorStyle(state.portal.targetArea);
+    const calloutTextW = this.fonts.measure(areaCallout, 'fntM1').width;
+    const calloutW = Math.max(106, Math.min(width - 44, Math.ceil(calloutTextW) + 26));
+    const calloutX = Math.round(cx - calloutW * 0.5);
+    const calloutY = 82;
+    drawInkSplatBanner(ctx, calloutX, calloutY, calloutW, 15, 11);
+    ctx.fillStyle = calloutStyle.fill;
+    ctx.fillRect(calloutX + 6, calloutY + 14, Math.max(8, calloutW - 12), 1);
+    this.fonts.draw(ctx, areaCallout, cx, calloutY + 3, 'fntM1', {
       align: 'center',
       color: '#ffffff',
+      maxWidth: calloutW - 10,
       outline: true,
     });
 
     const killsStr = String(state.stats.kills);
-    const drewSkull = this.drawSpriteIntegerOrFit(ctx, 'sprKillsIcon', 0, rightSplatX + 8, badgeY + 1, 10, 10);
+    const killsTextW = this.fonts.measure(killsStr, 'fntM1').width;
+    const killsW = Math.max(54, Math.ceil(killsTextW) + 28);
+    const killsX = Math.round(cx - killsW * 0.5);
+    const killsY = 103;
+    drawInkSplatBanner(ctx, killsX, killsY, killsW, 12, 29);
+    const drewSkull = this.drawSpriteIntegerOrFit(ctx, 'sprKillsIcon', 0, killsX + 8, killsY + 1, 10, 10);
     if (!drewSkull) {
       ctx.fillStyle = '#e8e4dc';
-      ctx.fillRect(rightSplatX + 10, badgeY + 3, 6, 6);
+      ctx.fillRect(killsX + 10, killsY + 3, 6, 6);
     }
-    this.fonts.draw(ctx, killsStr, rightSplatX + 24, badgeY + 2, 'fntM1', {
+    this.fonts.draw(ctx, killsStr, killsX + 22, killsY + 2, 'fntM1', {
       color: '#ffffff',
       outline: true,
     });
@@ -1269,13 +1324,12 @@ export class HudRenderer {
       skin: state.player.skin,
       loop: state.portal.nextLoop,
       victory: false,
-    }, cx, 123);
+    }, cx, 128);
 
     // 6. Bold white wasteland tip text underneath
-    const targetArea = this.data.getArea(state.portal.targetArea);
     const targetBiome = targetArea?.biome ?? state.biome;
     const tip = selectLoadingTip(targetBiome, state.portal.targetArea, state.portal.nextLoop, state.seed);
-    this.fonts.draw(ctx, tip, cx, 142, 'fntM1', {
+    this.fonts.draw(ctx, tip, cx, 150, 'fntM1', {
       align: 'center',
       color: '#ffffff',
       maxWidth: width - 36,
@@ -1393,7 +1447,7 @@ export class HudRenderer {
 
     // Optional FPS counter ONLY when explicitly enabled in Options
     if (renderSettings.showFps) {
-      const targetFps = renderSettings.targetFps ?? (renderSettings.classic30Fps ? 30 : 120);
+      const targetFps = renderSettings.targetFps ?? (renderSettings.classic30Fps ? 30 : DEFAULT_TARGET_FPS);
       const isUncapped = targetFps === 0;
       const greenFloor = isUncapped ? 55 : Math.min(55, targetFps * 0.85);
       const fpsColor = fps >= greenFloor ? '@g' : fps >= 28 ? '@y' : '@r';

@@ -30,6 +30,7 @@ import {
   SeededRng,
   allocEntityId,
   carveCircle,
+  clearPortalCarryover,
   emitEvent,
   findNearestFloor,
   isWorldSolid,
@@ -412,9 +413,11 @@ export interface SpawnPickupOptions {
   ammoType?: AmmoType;
   weaponId?: string;
   cursed?: boolean;
+  golden?: boolean;
   vx?: number;
   vy?: number;
   lifeTicks?: number;
+  pickupGraceTicks?: number;
 }
 
 export function spawnPickup(
@@ -445,6 +448,9 @@ export function spawnPickup(
   if (kind === 'hp' && opts.value === undefined) value = 2;
   if (kind === 'portal_strike' && opts.value === undefined) value = 1;
 
+  const isGolden =
+    opts.golden ?? (opts.weaponId ? Boolean(WEAPONS[opts.weaponId]?.golden) || undefined : undefined);
+
   const pickup: PickupEntity = {
     id: allocEntityId(state),
     kind,
@@ -458,8 +464,10 @@ export function spawnPickup(
     ammoType: opts.ammoType,
     weaponId: opts.weaponId,
     cursed: opts.cursed,
+    golden: isGolden,
     lifeTicks: opts.lifeTicks ?? defaultLife,
     animFrame: 0,
+    pickupGraceTicks: opts.pickupGraceTicks && opts.pickupGraceTicks > 0 ? opts.pickupGraceTicks : undefined,
   };
   state.pickups.push(pickup);
   return pickup;
@@ -1815,6 +1823,7 @@ export function applyDamageToPlayer(
     player.hp = 0;
     player.alive = false;
     state.phase = 'game_over';
+    clearPortalCarryover(state);
     emitEvent(state, {
       type: 'sfx',
       sound: mutantDef.sounds.dead,

@@ -116,8 +116,9 @@ function testSaveManager(): void {
   assert.equal(loaded.mutants.melting.bestKills, 412);
   assert.equal(loaded.mutants.melting.goldenWeapon, 'golden_wrench');
 
-  // 2b. Default 120 FPS & bidirectional targetFps <-> classic30Fps sync + legacy key fallback
-  assert.equal(def.render.targetFps, 120, 'Default targetFps must be 120');
+  // 2b. Default 16:9 + UNCAPPED (0) FPS & bidirectional targetFps <-> classic30Fps sync + legacy key fallback
+  assert.equal(def.render.widescreen, true, 'Default widescreen must be true (16:9)');
+  assert.equal(def.render.targetFps, 0, 'Default targetFps must be 0 (UNCAPPED)');
   assert.equal(def.render.classic30Fps, false, 'Default classic30Fps must be false');
 
   sm2.updateRender({ targetFps: 60 });
@@ -599,10 +600,10 @@ function testVisualUiParityFixes(): void {
       !optMock.fillTexts.some((t) => t.includes('#')),
       'Options AIM button must not contain raw # newline markup',
     );
-    // Default save has targetFps=120 -> clicking cycles 120 -> 0 (uncapped)
+    // Default save has targetFps=0 (UNCAPPED) -> clicking cycles 0 -> 30
     assert.deepEqual(fpsBtn.onActivate(), {
       type: 'update_render',
-      partial: { targetFps: 0, classic30Fps: false },
+      partial: { targetFps: 30, classic30Fps: true },
     });
   }
 

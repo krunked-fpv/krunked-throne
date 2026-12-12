@@ -1,4 +1,5 @@
 import {
+  DEFAULT_TARGET_FPS,
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH_16_9,
   LOGICAL_WIDTH_4_3,
@@ -821,7 +822,7 @@ export class GameApp {
     this.presentationDt = 0;
     this.hasRenderedFirstFrame = false;
     const initRender = this.saveManager.getData().render;
-    const initTarget = initRender.targetFps ?? (initRender.classic30Fps ? 30 : 120);
+    const initTarget = initRender.targetFps ?? (initRender.classic30Fps ? 30 : DEFAULT_TARGET_FPS);
     this.measuredFps = initTarget === 0 ? 120 : initTarget;
 
     const frame = (ts: number): void => {
@@ -876,7 +877,7 @@ export class GameApp {
 
   private tickAndRender(dt: number, nowMs: number): void {
     const save = this.saveManager.getData();
-    const targetFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : 120);
+    const targetFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : DEFAULT_TARGET_FPS);
     const { width, height } = this.renderer.getLogicalSize();
     this.presentationDt += dt;
     let screenTransitioned = false;
@@ -1079,7 +1080,7 @@ export class GameApp {
 
     const latestSave = this.saveManager.getData();
     const nextTargetFps: TargetFps =
-      latestSave.render.targetFps ?? (latestSave.render.classic30Fps ? 30 : 120);
+      latestSave.render.targetFps ?? (latestSave.render.classic30Fps ? 30 : DEFAULT_TARGET_FPS);
     const shouldRender = this.consumeRenderSlot(
       dt,
       nextTargetFps,
@@ -1202,7 +1203,7 @@ export class GameApp {
     const maxDistSq = 34 * 34;
     for (let i = 0; i < state.pickups.length; i++) {
       const pk = state.pickups[i]!;
-      if (pk.kind !== 'weapon') continue;
+      if (pk.kind !== 'weapon' || (pk.pickupGraceTicks ?? 0) > 0) continue;
       const dx = pk.x - p.x;
       const dy = pk.y - p.y;
       if (dx * dx + dy * dy <= maxDistSq) return true;
@@ -2365,7 +2366,7 @@ export class GameApp {
           : 0;
         const boss = st?.boss;
         const bossId = boss && !boss.defeated ? boss.bossId : null;
-        const targetFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : 120);
+        const targetFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : DEFAULT_TARGET_FPS);
         const gpInfo = this.input.getGamepadInfo();
         return {
           fps: this.measuredFps,

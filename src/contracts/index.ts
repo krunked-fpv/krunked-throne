@@ -11,6 +11,15 @@ export const LOGICAL_WIDTH_4_3 = 320;
 export const LOGICAL_WIDTH_16_9 = 426;
 export const LOGICAL_HEIGHT = 240;
 export const PLAYER_IFRAMES = 9;
+export const PORTAL_PULL_TICKS = 42;
+export const PORTAL_WARP_BEAT_TICKS = 26;
+export const PORTAL_WARP_TICKS = PORTAL_PULL_TICKS + PORTAL_WARP_BEAT_TICKS;
+export const PORTAL_CARRYOVER_MAX_WEAPONS = 10;
+export const PORTAL_CARRYOVER_MAX_PICKUPS = 24;
+export const PORTAL_CARRYOVER_SUCTION_RADIUS = 128;
+export const PORTAL_CHEST_PULL_RADIUS = 44;
+export const PORTAL_CARRYOVER_WEAPON_GRACE_TICKS = 12;
+export const PORTAL_CARRYOVER_PICKUP_GRACE_TICKS = 8;
 
 // ============================================================================
 // 1. ASSET MANIFEST & ORACLE CONTRACTS (@extractor -> @renderer, @audio, @gameplay)
@@ -767,8 +776,31 @@ export interface PickupEntity {
   ammoType?: AmmoType;
   weaponId?: string;
   cursed?: boolean;
+  golden?: boolean;
   lifeTicks: number;
   animFrame: number;
+  /** Brief arrival grace ticks (e.g. 12t on portal-carried weapons) preventing accidental frame-1 overwrite/pickup. */
+  pickupGraceTicks?: number;
+}
+
+export interface PortalCarryoverWeapon {
+  weaponId: string;
+  cursed?: boolean;
+  golden?: boolean;
+  /** Preserves fresh drop (1) vs player-dropped (0) so carried weapons cannot farm infinite ammo/HP. */
+  value: number;
+}
+
+export interface PortalCarryoverPickup {
+  kind: Exclude<PickupKind, 'weapon'>;
+  value: number;
+  ammoType?: AmmoType;
+  cursed?: boolean;
+}
+
+export interface PortalCarryoverState {
+  weapons: PortalCarryoverWeapon[];
+  pickups: PortalCarryoverPickup[];
 }
 
 export type PropKind =
@@ -1009,6 +1041,8 @@ export interface SimState {
   pendingPatiencePick?: boolean;
   chickenDroppedSwordOn1_1?: boolean;
   endingType?: 'throne' | 'captain';
+  /** Deterministic queue of loose weapons, pickups, and chest drops sucked into the portal to spit out on arrival. */
+  portalCarryover?: PortalCarryoverState;
 }
 
 // ============================================================================
@@ -1033,9 +1067,12 @@ export interface AudioSettings {
 
 export type TargetFps = 30 | 60 | 90 | 120 | 0;
 
+export const DEFAULT_WIDESCREEN = true;
+export const DEFAULT_TARGET_FPS: TargetFps = 0;
+
 export interface RenderSettings {
-  widescreen: boolean; // false = 320x240 (4:3), true = 426x240 (16:9)
-  targetFps: TargetFps; // 30 = classic locked, 60 = smooth, 90 = crisp, 120 = ultra, 0 = uncapped
+  widescreen: boolean; // true = 426x240 (16:9, default), false = 320x240 (4:3)
+  targetFps: TargetFps; // 0 = uncapped (default), 30 = classic locked, 60 = smooth, 90 = crisp, 120 = ultra
   classic30Fps: boolean; // Kept synced as targetFps === 30 for backward compatibility
   smoothInterpolation?: boolean; // true = sub-tick 60/90/120/uncapped interpolation & sub-texel presentation (default ON)
   screenShakeScale: number; // 0..1
@@ -1083,6 +1120,8 @@ export interface SaveData {
   version: number;
   /** Set once the legacy 65% default musicVolume migration to DEFAULT_MUSIC_VOLUME (10%) has run. */
   musicVolumeDefaultMigrated?: boolean;
+  /** Set once the legacy 4:3 / 120 FPS render default migration to 16:9 / UNCAPPED (0) has run. */
+  renderDefaults16x9UncappedMigrated?: boolean;
   selectedMutant: MutantId;
   selectedSkins: Partial<Record<MutantId, 'a' | 'b'>>;
   selectedCrown: CrownId;

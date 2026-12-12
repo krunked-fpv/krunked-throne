@@ -1,22 +1,23 @@
-import type {
-  AreaCode,
-  AudioSettings,
-  ControlSettings,
-  CrownId,
-  GamepadFamily,
-  GameScreen,
-  InputDeviceMode,
-  KeyBindings,
-  MusicMode,
-  MutantDef,
-  MutantId,
-  MutationId,
-  RenderSettings,
-  SaveData,
-  SimState,
-  SpriteDef,
-  TargetFps,
-  UltraId,
+import {
+  DEFAULT_TARGET_FPS,
+  type AreaCode,
+  type AudioSettings,
+  type ControlSettings,
+  type CrownId,
+  type GamepadFamily,
+  type GameScreen,
+  type InputDeviceMode,
+  type KeyBindings,
+  type MusicMode,
+  type MutantDef,
+  type MutantId,
+  type MutationId,
+  type RenderSettings,
+  type SaveData,
+  type SimState,
+  type SpriteDef,
+  type TargetFps,
+  type UltraId,
 } from '@/contracts';
 import type { AssetBundle } from '@/assets';
 import {
@@ -2787,7 +2788,7 @@ export class MenuSystem {
           actions.push({ type: 'update_render', partial: { widescreen: !save.render.widescreen } });
           actions.push({ type: 'ui_sfx', sound: 'sndClick' });
         } else if (this.focusedIndex === 1) {
-          const curFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : 120);
+          const curFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : DEFAULT_TARGET_FPS);
           const nextFps = cycleTargetFps(curFps, dir);
           actions.push({
             type: 'update_render',
@@ -2859,7 +2860,7 @@ export class MenuSystem {
         if (this.focusedIndex === 0) {
           actions.push({ type: 'update_render', partial: { widescreen: !save.render.widescreen } });
         } else if (this.focusedIndex === 1) {
-          const curFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : 120);
+          const curFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : DEFAULT_TARGET_FPS);
           const nextFps = cycleTargetFps(curFps);
           actions.push({
             type: 'update_render',
@@ -5477,7 +5478,7 @@ export class MenuSystem {
       y += rowStep;
 
       // 1: FRAMERATE
-      const curTargetFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : 120);
+      const curTargetFps: TargetFps = save.render.targetFps ?? (save.render.classic30Fps ? 30 : DEFAULT_TARGET_FPS);
       this.drawSettingsToggleRow(
         ctx,
         'opt_fps',

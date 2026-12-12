@@ -29,7 +29,12 @@ import {
   tileToWorldCenter,
   worldToTile,
 } from '@/sim/core';
-import { createInitialSimState, spawnLevelChests } from '@/sim/progression';
+import {
+  createInitialSimState,
+  spawnLevelChests,
+  spawnPortalCarryoverItems,
+} from '@/sim/progression';
+export { spawnPortalCarryoverItems };
 import { getAreaRuntime, getEnemyMemory, registerTrackedEnemy, resetAreaRuntime } from './runtime';
 
 export interface ExtendedAreaRuntime {

@@ -7,6 +7,7 @@ import {
 } from '@/data';
 import {
   SeededRng,
+  clearPortalCarryover,
   emitEvent,
   rolloverPlayerRads,
   stepCasings,
@@ -28,6 +29,7 @@ import {
   checkPortalTrigger,
   loadAreaIntoState,
   pickTierWeaponId,
+  popChestIntoPortalCarryover,
   triggerCribExitPortal,
 } from '@/sim/progression';
 import {
@@ -373,6 +375,7 @@ export function stepSimulation(state: SimState, input: InputFrame): void {
       applyDamageToPlayer(st, dmg, cause, killerSprite, rng, opts),
     damageEnemy: (st, enemy, dmg, knockX, knockY, opts) =>
       applyDamageToEnemy(st, enemy, dmg, knockX, knockY, rng, opts),
+    capturePortalChest: (st, prop) => popChestIntoPortalCarryover(st, prop, rng),
   };
 
   if (state.phase === 'playing') {
@@ -474,5 +477,7 @@ export function warpToArea(
   areaCode: AreaCode,
   loop?: number,
 ): void {
+  // Debug / Playtest Drawer instant warps are immediate and never carry stale portal suction loot.
+  clearPortalCarryover(state);
   loadAreaIntoState(state, areaCode, loop, populateAreaEntities);
 }

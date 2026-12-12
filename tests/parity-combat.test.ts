@@ -30,6 +30,7 @@ import {
   stepPlayerAndCombat,
 } from '@/sim/combat';
 import {
+  PORTAL_WARP_TICKS,
   applyMutationSelection,
   checkPortalTrigger,
   createInitialSimState,
@@ -197,7 +198,7 @@ describe('parity-combat: Exploit Fixes, Economy & Portal Rules', () => {
     state.player.y = state.portal.y;
     const rng = SeededRng.fromState(state.rngState);
     let sawPortalClose = false;
-    for (let t = 0; t < 30 && state.areaCode === '1-1'; t++) {
+    for (let t = 0; t < PORTAL_WARP_TICKS + 12 && state.areaCode === '1-1'; t++) {
       state.tick += 1;
       stepPortal(state);
       if (state.events.some((e) => e.type === 'sfx' && e.sound === 'sndPortalClose')) {
@@ -290,7 +291,7 @@ describe('parity-combat: All 12 Mutants, Throne Butts & Ultras', () => {
     state.portal.active = true;
     state.portal.x = state.player.x;
     state.portal.y = state.player.y;
-    for (let t = 0; t < 30 && state.areaCode === '1-1'; t++) {
+    for (let t = 0; t < PORTAL_WARP_TICKS + 12 && state.areaCode === '1-1'; t++) {
       state.tick += 1;
       stepPortal(state);
       checkPortalTrigger(state, rng);
@@ -878,7 +879,7 @@ describe('parity-combat: Mutations & Crowns 1:1 Rules', () => {
     state.portal.active = true;
     state.portal.entered = true;
     state.phase = 'portal_transition';
-    state.portalTransitionTicks = 24;
+    state.portalTransitionTicks = PORTAL_WARP_TICKS;
     expect(checkPortalTrigger(state, rng)).toBe('selection_opened');
     expect(state.player.mutations.includes('patience')).toBe(false);
 

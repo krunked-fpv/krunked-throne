@@ -173,8 +173,11 @@ describe('Wave 4A — Grounded Movement Feel, 90 FPS/Uncapped Pacing, Balance & 
     expect(formatTargetFpsLabel(90)).toBe('FPS: @g90 CRISP');
     expect(formatTargetFpsLabel(0)).toBe('FPS: @bUNCAPPED');
 
-    // SMOOTH MOTION toggle works identically across 60, 90, 120, and Uncapped (0)
+    // Fresh validated defaults boot in 16:9 widescreen + UNCAPPED (0) + SMOOTH MOTION ON
     const base = validateSaveData({}).render;
+    expect(base.widescreen).toBe(true);
+    expect(base.targetFps).toBe(0);
+    expect(base.smoothInterpolation).toBe(true);
     for (const cap of [60, 90, 120, 0] as const) {
       expect(isSmoothMotionEnabled({ ...base, targetFps: cap, classic30Fps: false, smoothInterpolation: true })).toBe(true);
       expect(isSmoothMotionEnabled({ ...base, targetFps: cap, classic30Fps: false, smoothInterpolation: false })).toBe(false);

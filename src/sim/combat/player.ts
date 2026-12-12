@@ -16,6 +16,7 @@ import {
   allocEntityId,
   carveCircle,
   circleOverlap,
+  clearPortalCarryover,
   emitEvent,
   findNearestFloor,
   hasLineOfSight,
@@ -1831,6 +1832,7 @@ function collectPickupsAndChests(state: SimState, input: InputFrame, rng: Seeded
 
   for (let i = state.pickups.length - 1; i >= 0; i--) {
     const pk = state.pickups[i]!;
+    if ((pk.pickupGraceTicks ?? 0) > 0) continue;
     const dx = pk.x - player.x;
     const dy = pk.y - player.y;
     const dSq = dx * dx + dy * dy;
@@ -1979,6 +1981,7 @@ export function stepPlayerAndCombat(
       if (player.headlessTicks <= 0) {
         player.alive = false;
         state.phase = 'game_over';
+        clearPortalCarryover(state);
         if (!player.lastDamageCause) {
           player.lastDamageCause = 'BLED OUT HEADLESS';
         }

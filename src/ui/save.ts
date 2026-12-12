@@ -2,6 +2,8 @@ import {
   DEFAULT_AMBIENCE_VOLUME,
   DEFAULT_MUSIC_VOLUME,
   DEFAULT_SFX_VOLUME,
+  DEFAULT_TARGET_FPS,
+  DEFAULT_WIDESCREEN,
   type AreaCode,
   type AudioSettings,
   type ControlSettings,
@@ -26,8 +28,16 @@ import { ALL_AREA_CODES, ALL_CROWN_IDS, ALL_MUTANT_IDS } from './data-provider';
 export const SAVE_STORAGE_KEY = 'krunked_throne_save_v1';
 export const LEGACY_SAVE_STORAGE_KEY = 'nt_cleanroom_save_v1';
 export const SAVE_SCHEMA_VERSION = 1;
-export { DEFAULT_AMBIENCE_VOLUME, DEFAULT_MUSIC_VOLUME, DEFAULT_SFX_VOLUME };
+export {
+  DEFAULT_AMBIENCE_VOLUME,
+  DEFAULT_MUSIC_VOLUME,
+  DEFAULT_SFX_VOLUME,
+  DEFAULT_TARGET_FPS,
+  DEFAULT_WIDESCREEN,
+};
 export const LEGACY_DEFAULT_MUSIC_VOLUME = 0.65;
+export const LEGACY_DEFAULT_WIDESCREEN = false;
+export const LEGACY_DEFAULT_TARGET_FPS: TargetFps = 120;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -236,6 +246,7 @@ export function createDefaultSaveData(): SaveData {
   return {
     version: SAVE_SCHEMA_VERSION,
     musicVolumeDefaultMigrated: true,
+    renderDefaults16x9UncappedMigrated: true,
     selectedMutant: 'fish',
     selectedSkins: {},
     selectedCrown: 'none',
@@ -255,8 +266,8 @@ export function createDefaultSaveData(): SaveData {
       musicMode: 'full',
     },
     render: {
-      widescreen: false,
-      targetFps: 120,
+      widescreen: DEFAULT_WIDESCREEN,
+      targetFps: DEFAULT_TARGET_FPS,
       classic30Fps: false,
       smoothInterpolation: true,
       screenShakeScale: 1,
@@ -384,13 +395,28 @@ export function validateSaveData(raw: unknown): SaveData {
       ? Math.max(0, Math.min(8, Math.floor(renderRaw.crosshairStyle)))
       : def.render.crosshairStyle;
 
+  const renderDefaultsMigrated = obj.renderDefaults16x9UncappedMigrated === true;
   const parsedTargetFps = normalizeTargetFps(renderRaw.targetFps);
-  const targetFps: TargetFps =
+  const rawTargetFps: TargetFps =
     parsedTargetFps !== null
       ? parsedTargetFps
       : typeof renderRaw.classic30Fps === 'boolean'
-        ? (renderRaw.classic30Fps ? 30 : 120)
+        ? (renderRaw.classic30Fps ? 30 : def.render.targetFps)
         : def.render.targetFps;
+  // One-time migration: pre-migration saves still sitting on the previous 120 FPS default move to UNCAPPED (0),
+  // while explicit non-default caps (30 / 60 / 90) or 120 explicitly chosen post-migration are preserved.
+  const targetFps: TargetFps =
+    !renderDefaultsMigrated && parsedTargetFps === LEGACY_DEFAULT_TARGET_FPS
+      ? def.render.targetFps
+      : rawTargetFps;
+
+  const rawWidescreen = boolVal(renderRaw.widescreen, def.render.widescreen);
+  // One-time migration: pre-migration saves still sitting on the previous 4:3 (false) default move to 16:9 (true),
+  // while manually re-selecting 4:3 post-migration is preserved across reloads.
+  const widescreen =
+    !renderDefaultsMigrated && renderRaw.widescreen === LEGACY_DEFAULT_WIDESCREEN
+      ? def.render.widescreen
+      : rawWidescreen;
 
   const smoothInterpolation =
     renderRaw.smoothInterpolation !== undefined
@@ -413,6 +439,7 @@ export function validateSaveData(raw: unknown): SaveData {
   return {
     version: SAVE_SCHEMA_VERSION,
     musicVolumeDefaultMigrated: true,
+    renderDefaults16x9UncappedMigrated: true,
     selectedMutant: isMutantId(obj.selectedMutant) ? obj.selectedMutant : def.selectedMutant,
     selectedSkins,
     selectedCrown: isCrownId(obj.selectedCrown) ? obj.selectedCrown : def.selectedCrown,
@@ -433,7 +460,7 @@ export function validateSaveData(raw: unknown): SaveData {
       musicMode: isMusicMode(audioRaw.musicMode) ? audioRaw.musicMode : def.audio.musicMode,
     },
     render: {
-      widescreen: boolVal(renderRaw.widescreen, def.render.widescreen),
+      widescreen,
       targetFps,
       classic30Fps: targetFps === 30,
       smoothInterpolation,
@@ -542,10 +569,20 @@ export class SaveManager {
         parsedObj.audio && typeof parsedObj.audio === 'object'
           ? (parsedObj.audio as Record<string, unknown>)
           : null;
-      const shouldPersistMigration =
-        fromPrimaryKey &&
+      const parsedRender =
+        parsedObj.render && typeof parsedObj.render === 'object'
+          ? (parsedObj.render as Record<string, unknown>)
+          : null;
+      const shouldPersistMusicMigration =
         parsedObj.musicVolumeDefaultMigrated !== true &&
         parsedAudio?.musicVolume === LEGACY_DEFAULT_MUSIC_VOLUME;
+      const shouldPersistRenderMigration =
+        parsedObj.renderDefaults16x9UncappedMigrated !== true &&
+        (parsedRender?.widescreen === LEGACY_DEFAULT_WIDESCREEN ||
+          parsedRender?.targetFps === LEGACY_DEFAULT_TARGET_FPS ||
+          (parsedRender?.targetFps === undefined && parsedRender?.classic30Fps === false));
+      const shouldPersistMigration =
+        fromPrimaryKey && (shouldPersistMusicMigration || shouldPersistRenderMigration);
       this.data = validateSaveData(parsed);
       if (shouldPersistMigration) {
         this.save();
@@ -730,7 +767,7 @@ export class SaveManager {
       nextTargetFps = partial.classic30Fps
         ? 30
         : this.data.render.targetFps === 30
-          ? 120
+          ? DEFAULT_TARGET_FPS
           : this.data.render.targetFps;
     }
 

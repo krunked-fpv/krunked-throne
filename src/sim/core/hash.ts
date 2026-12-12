@@ -240,6 +240,28 @@ export function hashSimState(state: SimState): string {
     h.writeString(pk.ammoType);
     h.writeString(pk.weaponId);
     h.writeUint32(pk.lifeTicks);
+    h.writeUint32(pk.pickupGraceTicks ?? 0);
+  }
+
+  // Portal carryover queue
+  const carry = state.portalCarryover;
+  const carryWeapons = carry?.weapons ?? [];
+  const carryPickups = carry?.pickups ?? [];
+  h.writeUint32(carryWeapons.length);
+  for (let i = 0; i < carryWeapons.length; i++) {
+    const w = carryWeapons[i]!;
+    h.writeString(w.weaponId);
+    h.writeBool(w.cursed);
+    h.writeBool(w.golden);
+    h.writeNumber(w.value);
+  }
+  h.writeUint32(carryPickups.length);
+  for (let i = 0; i < carryPickups.length; i++) {
+    const pk = carryPickups[i]!;
+    h.writeString(pk.kind);
+    h.writeNumber(pk.value);
+    h.writeString(pk.ammoType);
+    h.writeBool(pk.cursed);
   }
 
   // Props (chests, canisters, generators, etc.)

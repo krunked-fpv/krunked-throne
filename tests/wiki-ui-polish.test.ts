@@ -3,6 +3,9 @@ import {
   LOGICAL_HEIGHT,
   LOGICAL_WIDTH_16_9,
   LOGICAL_WIDTH_4_3,
+  PORTAL_PULL_TICKS,
+  PORTAL_WARP_BEAT_TICKS,
+  PORTAL_WARP_TICKS,
   type BossId,
   type BossState,
   type MutantId,
@@ -27,6 +30,7 @@ import {
   BOSS_INTRO_SUBTITLES,
   computeBossIntroAnimState,
   computePortalGeneratingPercent,
+  formatPortalAreaCallout,
   resolveBossDisplayName,
   resolveBossSubtitle,
   resolveUltraRadCap,
@@ -538,13 +542,15 @@ describe('Wave 2B Wiki UI, Campfire, Options & HUD Polish', () => {
     expect(resolveUltraRadCap('horror_a')).toBe(600);
     expect(resolveUltraRadCap('horror_c')).toBe(1200);
 
-    // Bug #15b: Portal GENERATING... scales smoothly across ticksIn = 4..24
+    // Bug #15b + Polish Pass 1: Portal GENERATING... scales smoothly across inter-world warp beat (PORTAL_PULL_TICKS..PORTAL_WARP_TICKS)
     expect(computePortalGeneratingPercent(0)).toBe(0);
-    expect(computePortalGeneratingPercent(4)).toBe(0);
-    expect(computePortalGeneratingPercent(5)).toBe(5);
-    expect(computePortalGeneratingPercent(14)).toBe(50);
-    expect(computePortalGeneratingPercent(24)).toBe(100);
-    expect(computePortalGeneratingPercent(30)).toBe(100);
+    expect(computePortalGeneratingPercent(PORTAL_PULL_TICKS)).toBe(0);
+    expect(computePortalGeneratingPercent(PORTAL_PULL_TICKS + Math.floor(PORTAL_WARP_BEAT_TICKS / 2))).toBe(50);
+    expect(computePortalGeneratingPercent(PORTAL_WARP_TICKS)).toBe(100);
+    expect(computePortalGeneratingPercent(PORTAL_WARP_TICKS + 10)).toBe(100);
+    expect(formatPortalAreaCallout('2-1', 'SEWERS 2-1', 0)).toBe('2-1 SEWERS');
+    expect(formatPortalAreaCallout('3-1', 'SCRAPYARD 3-1', 0)).toBe('3-1 SCRAPYARD');
+    expect(formatPortalAreaCallout('1-1', 'DESERT 1-1', 1)).toBe('L1 1-1 DESERT');
 
     // Bug #6: Boss Intro animation normalized against INTRO_MAX_TICKS = 45
     expect(BOSS_INTRO_MAX_TICKS).toBe(45);
@@ -636,26 +642,28 @@ describe('Wave 2B Wiki UI, Campfire, Options & HUD Polish', () => {
     expect(vaultTexts.some((t) => t.includes('900/1200'))).toBe(true);
     expect(vaultTexts.some((t) => t.includes('PROTO CHEST:'))).toBe(true);
 
-    // Portal Generating screen: Bug #12 top-left y=40 backing & Bug #15b smooth % scaling
+    // Portal Generating screen: Bug #12 top-left y=40 backing, area title callout & smooth % scaling during inter-world warp beat
     hudFontSpy.mockClear();
     lvl10State.portal.active = true;
     lvl10State.portal.entered = true;
-    lvl10State.portal.enterTicks = 12;
-    lvl10State.portalTransitionTicks = 18;
+    lvl10State.portal.targetArea = '2-1';
+    lvl10State.portal.enterTicks = PORTAL_PULL_TICKS + 13;
+    lvl10State.portalTransitionTicks = PORTAL_PULL_TICKS + 13;
     const portalRec = createRecordingCtx();
     hud.render(portalRec.ctx, {
       state: lvl10State,
       camera: cam,
       renderSettings: DEFAULT_RENDER,
       fps: 120,
-      width: LOGICAL_WIDTH_4_3,
+      width: LOGICAL_WIDTH_16_9,
       height: LOGICAL_HEIGHT,
       protoChestWeaponId: 'heavy_crossbow',
     });
     expect(
       portalRec.fillRects.some((r) => r.style === '#000000' && r.x === 0 && r.y === 28 && r.h >= 12),
     ).toBe(true);
-    expect(hudFontSpy.mock.calls.some((c) => String(c[1]) === 'GENERATING... 070%')).toBe(true);
+    expect(hudFontSpy.mock.calls.some((c) => String(c[1]) === 'GENERATING... 050%')).toBe(true);
+    expect(hudFontSpy.mock.calls.some((c) => String(c[1]) === '2-1 SEWERS')).toBe(true);
 
     // Bug #3: Empty/unequipped ammo icons in Steam mode draw #262430 1px silhouette outline + #3a3848 underlay
     const fakeTex = { width: 512, height: 512 } as unknown as HTMLCanvasElement;
