@@ -2073,12 +2073,13 @@ describe('parity-combat: Wave 2 P0 & P1 Combat, Mutants, Cause-of-Death & Progre
     }
     expect(Math.hypot(a1.x - a2.x, a1.y - a2.y)).toBeGreaterThan(4);
 
-    // 7. Authentic NT Audio events: 7-3 emits mus/Boss4Silence, per-mutation sndMut*, per-Ultra snd/*Ultra*, class sndSwap*, Y.V. yv_a spawns Crib chests!
+    // 7. Authentic NT Audio events: 7-3 emits Palace area music (mus/7, never stale mus/Boss4Silence), per-mutation sndMut*, per-Ultra snd/*Ultra*, class sndSwap*, Y.V. yv_a spawns Crib chests!
     const aud = createRunState({ mutant: 'yv', seed: 7022 });
     aud.events = [];
     loadAreaIntoState(aud, '7-3', 0);
+    expect(aud.events.some((e) => e.type === 'music' && e.track === 'mus/Boss4Silence')).toBe(false);
     const musicEv = aud.events.find((e) => e.type === 'music');
-    expect(musicEv && musicEv.type === 'music' ? musicEv.track : '').toBe('mus/Boss4Silence');
+    expect(musicEv && musicEv.type === 'music' ? musicEv.track : '').toBe('mus/7');
 
     aud.events = [];
     grantMutationById(aud, 'shotgun_shoulders', SeededRng.fromState(aud.rngState));

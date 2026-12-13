@@ -1918,11 +1918,13 @@ export function loadAreaIntoState(
     biome: areaDef.biome,
     loop: targetLoop,
   });
-  // Never emit mus/Boss4A while 7-3 Throne sleeps (prevents double-fetch before Boss4Silence routing!)
+  const useLoopB = targetLoop > 0 && targetLoop % 2 === 1;
   const initialTrack =
-    effectiveAreaCode === '7-3'
-      ? 'mus/Boss4Silence'
-      : targetLoop > 0 && areaDef.musicTrackB
+    areaDef.biome === 'hq'
+      ? player.mutant === 'rogue' && areaDef.musicTrackB
+        ? areaDef.musicTrackB
+        : areaDef.musicTrack
+      : useLoopB && areaDef.musicTrackB
         ? areaDef.musicTrackB
         : areaDef.musicTrack;
   emitEvent(state, {

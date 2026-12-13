@@ -258,6 +258,22 @@ export const BOSS_META: Record<BossId, BossMeta> = {
   },
 };
 
+/**
+ * Boss AI states that delay the boss intro and boss music until arrival/provocation:
+ * - `'sleep'`: 3-3 Big Dog & 7-3 The Krunked Throne
+ * - `'await_drop'`: 5-3 Lil' Hunter airborne before drop-in
+ * - `'idle_desk'`: hq-3 I.D.P.D. Captain seated passively behind desk
+ */
+export const DELAYED_INTRO_BOSS_AI_STATES: ReadonlySet<string> = new Set([
+  'sleep',
+  'await_drop',
+  'idle_desk',
+]);
+
+export function isDelayedIntroBossState(aiState: string | null | undefined): boolean {
+  return typeof aiState === 'string' && DELAYED_INTRO_BOSS_AI_STATES.has(aiState);
+}
+
 export interface CreateEnemyOptions {
   initialAiState?: string;
   friendly?: boolean;
@@ -896,10 +912,7 @@ export function spawnBossEntity(
   rt.brokenThronePropId = null;
   rt.brokenThroneSitDelay = 0;
 
-  const startsDelayed =
-    initialAiState === 'sleep' ||
-    initialAiState === 'await_drop' ||
-    initialAiState === 'idle_desk';
+  const startsDelayed = isDelayedIntroBossState(initialAiState);
   // Mirror loadAreaIntoState's post-populate Scarier Face -20% HP scaling so state.boss.maxHp never desyncs!
   const bossBarHp =
     rt.populatingArea && state.player.mutations.includes('scarier_face')

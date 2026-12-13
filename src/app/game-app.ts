@@ -50,7 +50,12 @@ import {
 } from '@/input';
 import { GameRenderer, isSmoothMotionEnabled } from '@/render';
 import { stepSimulation, warpToArea } from '@/sim/ai';
-import { createRunState, populateAreaEntities, spawnBossEntity } from '@/sim/entities';
+import {
+  createRunState,
+  isDelayedIntroBossState,
+  populateAreaEntities,
+  spawnBossEntity,
+} from '@/sim/entities';
 import { applyDamageToEnemy } from '@/sim/combat';
 import { SeededRng, drainEvents, hashSimState } from '@/sim/core';
 import {
@@ -400,8 +405,9 @@ export function computeRenderSlotTolerance(targetFps: TargetFps): number {
 
 /**
  * Resolves active boss music status for the current simulation state.
- * Sleeping bosses (3-3 Big Dog and 7-3 Throne I before wake) return `activeBossId: null`
- * so the stage plays its Scrapyard / Palace area track immediately until the boss wakes.
+ * Delayed-intro bosses (`sleep` on 3-3 Big Dog / 7-3 Throne I, `await_drop` on 5-3 Lil' Hunter,
+ * and `idle_desk` on hq-3 Captain) return `activeBossId: null` so the stage plays its area track
+ * until the boss drops in or wakes.
  */
 export function getBossMusicStatus(state: SimState | null): {
   activeBossId: BossId | null;
@@ -415,7 +421,7 @@ export function getBossMusicStatus(state: SimState | null): {
     return { activeBossId: null, bossDefeated: true };
   }
   const ent = state.enemies.find((e) => e.id === boss.entityId);
-  if (ent && ent.aiState === 'sleep') {
+  if (ent && isDelayedIntroBossState(ent.aiState)) {
     return { activeBossId: null, bossDefeated: false };
   }
   return { activeBossId: boss.bossId, bossDefeated: false };

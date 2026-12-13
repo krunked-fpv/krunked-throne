@@ -215,7 +215,7 @@ export function getMusicTrack(
     return resolveCandidateKey(candidates, manifest?.music);
   }
 
-  // 4. Biome / Area resolution (including 3-3 Big Dog & 7-3 Throne I while boss is asleep;
+  // 4. Biome / Area resolution (including delayed-intro bosses on 3-3, 5-3, 7-3 & hq-3 before wake/drop;
   //    Loop 1+ B-tracks; HQ mus/106b plays ONLY for Rogue!)
   let effectiveBiome = biome;
   if (!effectiveBiome && areaCode && AREA_CODE_TO_BIOME[areaCode]) {

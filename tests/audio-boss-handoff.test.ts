@@ -14,8 +14,10 @@ import {
 } from '@/audio';
 import { GameApp, getBossMusicStatus } from '@/app/game-app';
 import { stepSimulation, warpToArea } from '@/sim/ai';
-import { drainEvents } from '@/sim/core';
-import { createRunState } from '@/sim/entities';
+import { damageProp } from '@/sim/combat';
+import { SeededRng, drainEvents } from '@/sim/core';
+import { createRunState, isDelayedIntroBossState } from '@/sim/entities';
+import { loadAreaIntoState } from '@/sim/progression';
 
 function makeMockAudioContext() {
   const startedBuffers: Array<{ loop: boolean; buffer: AudioBuffer | null }> = [];
@@ -366,6 +368,271 @@ describe('Backlog #12: 3-3 & 7-3 Area Music Startup While Boss Is Asleep -> Boss
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+});
+
+describe('Backlog #15 & #16: Delayed-Intro Boss Music (5-3 await_drop & hq-3 idle_desk) & Clean 7-3 Sim Events', () => {
+  it('keeps Frozen City area music on 5-3 while Lil Hunter awaits drop and switches cleanly to boss3 on drop-in', () => {
+    const state = createRunState({ mutant: 'fish', seed: 5301 });
+    state.player.godMode = true;
+    warpToArea(state, '5-3', 0);
+
+    expect(state.boss?.bossId).toBe('lil_hunter');
+    const lilHunter = state.enemies.find((e) => e.id === state.boss!.entityId)!;
+    expect(lilHunter.aiState).toBe('await_drop');
+    expect(isDelayedIntroBossState(lilHunter.aiState)).toBe(true);
+    expect(getBossMusicStatus(state)).toEqual({ activeBossId: null, bossDefeated: false });
+
+    const { ctx } = makeMockAudioContext();
+    const engine = new AudioEngine({
+      context: ctx,
+      manifest: createFallbackBundle().manifest,
+      settings: { musicMode: 'full' },
+    });
+    const seq = (
+      engine as unknown as {
+        synthSequencer: { getCurrentTheme(): string | null; isPlayingMusic(): boolean; isPlayingAmbience(): boolean };
+      }
+    ).synthSequencer;
+
+    // 1. Spawn events on 5-3 play Frozen City area music (mus/5) + ambience (amb/5) while awaiting drop-in
+    engine.consumeEvents(drainEvents(state), state.player.x, state.player.y);
+    expect(engine.getStats().currentMusic).toBe('mus/5');
+    expect(engine.getStats().currentAmbience).toBe('amb/5');
+    expect(seq.isPlayingMusic()).toBe(true);
+    expect(seq.getCurrentTheme()).toBe('frozen');
+    expect(seq.isPlayingAmbience()).toBe(true);
+
+    // Loop 1 delayed 5-3 routes cleanly to Frozen City B-side (mus/5b)
+    expect(resolveMusicRoute({ areaCode: '5-3', biome: 'frozen_city', loop: 1, bossId: null })).toMatchObject({
+      musicTrack: 'mus/5b',
+      ambienceTrack: 'amb/5',
+    });
+
+    // 2. Step simulation until Lil' Hunter drops in -> leaves await_drop and switches cleanly to mus/Boss3
+    let guard = 0;
+    while (lilHunter.aiState === 'await_drop' && guard < 160) {
+      stepSimulation(state, { ...IDLE_INPUT, aimWorldX: state.player.x + 20, aimWorldY: state.player.y });
+      if (lilHunter.aiState === 'await_drop') {
+        expect(getBossMusicStatus(state)).toEqual({ activeBossId: null, bossDefeated: false });
+        drainEvents(state);
+      }
+      guard += 1;
+    }
+
+    expect(lilHunter.aiState).not.toBe('await_drop');
+    expect(isDelayedIntroBossState(lilHunter.aiState)).toBe(false);
+    expect(getBossMusicStatus(state)).toEqual({ activeBossId: 'lil_hunter', bossDefeated: false });
+
+    engine.consumeEvents(drainEvents(state), state.player.x, state.player.y);
+    expect(engine.getStats().currentMusic).toBe('mus/Boss3');
+    expect(engine.getStats().currentAmbience).toBe('amb/5');
+    expect(seq.getCurrentTheme()).toBe('boss3');
+
+    engine.dispose();
+  });
+
+  it('keeps IDPD HQ area music on hq-3 while Captain sits at desk and switches cleanly to boss8 on provocation', () => {
+    const state = createRunState({ mutant: 'fish', seed: 8301 });
+    state.player.godMode = true;
+    warpToArea(state, 'hq-3', 1);
+
+    expect(state.boss?.bossId).toBe('captain');
+    const captain = state.enemies.find((e) => e.id === state.boss!.entityId)!;
+    expect(captain.aiState).toBe('idle_desk');
+    expect(isDelayedIntroBossState(captain.aiState)).toBe(true);
+    expect(getBossMusicStatus(state)).toEqual({ activeBossId: null, bossDefeated: false });
+
+    const { ctx } = makeMockAudioContext();
+    const engine = new AudioEngine({
+      context: ctx,
+      manifest: createFallbackBundle().manifest,
+      settings: { musicMode: 'full' },
+    });
+    const seq = (
+      engine as unknown as {
+        synthSequencer: { getCurrentTheme(): string | null; isPlayingMusic(): boolean; isPlayingAmbience(): boolean };
+      }
+    ).synthSequencer;
+
+    // 1. Spawn events on hq-3 play HQ area music (mus/106) + ambience (amb/106) while Captain is unprovoked
+    engine.consumeEvents(drainEvents(state), state.player.x, state.player.y);
+    expect(engine.getStats().currentMusic).toBe('mus/106');
+    expect(engine.getStats().currentAmbience).toBe('amb/106');
+    expect(seq.isPlayingMusic()).toBe(true);
+    expect(seq.getCurrentTheme()).toBe('palace');
+    expect(seq.isPlayingAmbience()).toBe(true);
+
+    // Rogue on hq-3 while Captain sits at desk routes cleanly to mus/106b
+    expect(
+      resolveMusicRoute({ areaCode: 'hq-3', biome: 'hq', loop: 1, mutant: 'rogue', bossId: null }),
+    ).toMatchObject({
+      musicTrack: 'mus/106b',
+      ambienceTrack: 'amb/106',
+    });
+
+    // 2. Provoke Captain by damaging Captain's desk -> wakes and switches cleanly to mus/Boss8 (boss5)
+    const desk = state.props.find((p) => p.kind === 'captain_desk');
+    expect(desk).toBeDefined();
+    const rng = SeededRng.fromState(state.rngState);
+    damageProp(state, desk!, 10, rng);
+    state.rngState = rng.getState();
+
+    stepSimulation(state, { ...IDLE_INPUT, aimWorldX: captain.x, aimWorldY: captain.y });
+    expect(captain.aiState).not.toBe('idle_desk');
+    expect(isDelayedIntroBossState(captain.aiState)).toBe(false);
+    expect(getBossMusicStatus(state)).toEqual({ activeBossId: 'captain', bossDefeated: false });
+
+    engine.consumeEvents(drainEvents(state), state.player.x, state.player.y);
+    expect(engine.getStats().currentMusic).toBe('mus/Boss8');
+    expect(engine.getStats().currentAmbience).toBe('amb/106');
+    expect(seq.getCurrentTheme()).toBe('boss5');
+    expect(resolveSynthMusicTheme('mus/Boss8')).toBe('boss5');
+
+    engine.dispose();
+  });
+
+  it('hands off 5-3 (await_drop -> active) and hq-3 (idle_desk -> active, Fish & Rogue) inside GameApp with zero duplicate playMusic calls', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({ version: 1, tracks: {} }),
+      text: async () => '{"version":1,"tracks":{}}',
+    })) as unknown as typeof fetch;
+
+    try {
+      const app = new GameApp(makeFakeCanvas());
+      const internal = app as unknown as {
+        simState: SimState | null;
+        audio: AudioEngine;
+        runSingleSimTick: (input: InputFrame) => void;
+        createDebugBridge: () => {
+          startRun: (m?: 'fish' | 'rogue', seed?: number, crown?: 'none') => void;
+          warpArea: (area: '5-3' | 'hq-3', loop?: number) => void;
+        };
+      };
+      await app.init();
+      const bridge = internal.createDebugBridge();
+      bridge.startRun('fish', 5302, 'none');
+
+      const playMusicSpy = vi.spyOn(internal.audio, 'playMusic');
+
+      // 5-3: starts Frozen City area music immediately while Lil' Hunter is in await_drop
+      bridge.warpArea('5-3', 0);
+      expect(playMusicSpy).toHaveBeenCalledTimes(1);
+      expect(internal.audio.getStats().currentMusic).toBe('mus/5');
+      expect(internal.audio.getStats().currentAmbience).toBe('amb/5');
+
+      const st53 = internal.simState!;
+      st53.player.godMode = true;
+      const lilHunter = st53.enemies.find((e) => e.id === st53.boss!.entityId)!;
+      expect(lilHunter.aiState).toBe('await_drop');
+
+      // Stepping while still in await_drop keeps area music with zero extra playMusic calls
+      playMusicSpy.mockClear();
+      internal.runSingleSimTick({ ...IDLE_INPUT, aimWorldX: st53.player.x + 20, aimWorldY: st53.player.y });
+      expect(lilHunter.aiState).toBe('await_drop');
+      expect(playMusicSpy).toHaveBeenCalledTimes(0);
+      expect(internal.audio.getStats().currentMusic).toBe('mus/5');
+
+      // Advance until drop-in triggers -> single clean handoff to mus/Boss3
+      let guard = 0;
+      while (lilHunter.aiState === 'await_drop' && guard < 160) {
+        internal.runSingleSimTick({ ...IDLE_INPUT, aimWorldX: st53.player.x + 20, aimWorldY: st53.player.y });
+        guard += 1;
+      }
+      expect(lilHunter.aiState).not.toBe('await_drop');
+      expect(playMusicSpy).toHaveBeenCalledTimes(1);
+      expect(internal.audio.getStats().currentMusic).toBe('mus/Boss3');
+      expect(internal.audio.getStats().currentAmbience).toBe('amb/5');
+
+      // hq-3 (Fish): starts IDPD HQ area music (mus/106) while Captain sits at desk
+      playMusicSpy.mockClear();
+      bridge.warpArea('hq-3', 1);
+      expect(playMusicSpy).toHaveBeenCalledTimes(1);
+      expect(internal.audio.getStats().currentMusic).toBe('mus/106');
+      expect(internal.audio.getStats().currentAmbience).toBe('amb/106');
+
+      const stHq = internal.simState!;
+      stHq.player.godMode = true;
+      const captain = stHq.enemies.find((e) => e.id === stHq.boss!.entityId)!;
+      expect(captain.aiState).toBe('idle_desk');
+
+      playMusicSpy.mockClear();
+      internal.runSingleSimTick({ ...IDLE_INPUT, aimWorldX: captain.x, aimWorldY: captain.y });
+      expect(captain.aiState).toBe('idle_desk');
+      expect(playMusicSpy).toHaveBeenCalledTimes(0);
+      expect(internal.audio.getStats().currentMusic).toBe('mus/106');
+
+      const desk = stHq.props.find((p) => p.kind === 'captain_desk')!;
+      const rng = SeededRng.fromState(stHq.rngState);
+      damageProp(stHq, desk, 10, rng);
+      stHq.rngState = rng.getState();
+      internal.runSingleSimTick({ ...IDLE_INPUT, aimWorldX: captain.x, aimWorldY: captain.y });
+      expect(captain.aiState).not.toBe('idle_desk');
+      expect(playMusicSpy).toHaveBeenCalledTimes(1);
+      expect(internal.audio.getStats().currentMusic).toBe('mus/Boss8');
+      expect(internal.audio.getStats().currentAmbience).toBe('amb/106');
+
+      // hq-3 (Rogue): starts Rogue HQ B-track (mus/106b) while Captain sits at desk, then mus/Boss8 on wake
+      bridge.startRun('rogue', 8302, 'none');
+      playMusicSpy.mockClear();
+      bridge.warpArea('hq-3', 1);
+      expect(playMusicSpy).toHaveBeenCalledTimes(1);
+      expect(internal.audio.getStats().currentMusic).toBe('mus/106b');
+      expect(internal.audio.getStats().currentAmbience).toBe('amb/106');
+
+      const stRogueHq = internal.simState!;
+      stRogueHq.player.godMode = true;
+      const rogueCaptain = stRogueHq.enemies.find((e) => e.id === stRogueHq.boss!.entityId)!;
+      const rogueDesk = stRogueHq.props.find((p) => p.kind === 'captain_desk')!;
+      const rngRogue = SeededRng.fromState(stRogueHq.rngState);
+      damageProp(stRogueHq, rogueDesk, 10, rngRogue);
+      stRogueHq.rngState = rngRogue.getState();
+      playMusicSpy.mockClear();
+      internal.runSingleSimTick({ ...IDLE_INPUT, aimWorldX: rogueCaptain.x, aimWorldY: rogueCaptain.y });
+      expect(rogueCaptain.aiState).not.toBe('idle_desk');
+      expect(playMusicSpy).toHaveBeenCalledTimes(1);
+      expect(internal.audio.getStats().currentMusic).toBe('mus/Boss8');
+      expect(internal.audio.getStats().currentAmbience).toBe('amb/106');
+
+      app.destroy();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('emits Palace area music (mus/7 on Loop 0, mus/7b on Loop 1) and never emits stale mus/Boss4Silence on 7-3 loadAreaIntoState', () => {
+    const stateL0 = createRunState({ mutant: 'fish', seed: 7301 });
+    stateL0.events = [];
+    loadAreaIntoState(stateL0, '7-3', 0);
+
+    expect(stateL0.events.some((e) => e.type === 'music' && e.track === 'mus/Boss4Silence')).toBe(false);
+    expect(stateL0.events.some((e) => e.type === 'music' && e.track === 'mus/Boss4A')).toBe(false);
+    const musicL0 = stateL0.events.find((e) => e.type === 'music');
+    expect(musicL0).toEqual({
+      type: 'music',
+      track: 'mus/7',
+      ambience: 'amb/7',
+      boss: false,
+    });
+
+    const stateL1 = createRunState({ mutant: 'fish', seed: 7302 });
+    stateL1.events = [];
+    loadAreaIntoState(stateL1, '7-3', 1);
+
+    expect(stateL1.events.some((e) => e.type === 'music' && e.track === 'mus/Boss4Silence')).toBe(false);
+    expect(stateL1.events.some((e) => e.type === 'music' && e.track === 'mus/Boss4A')).toBe(false);
+    expect(stateL1.events.some((e) => e.type === 'music' && e.track === 'mus/Boss4B')).toBe(false);
+    const musicL1 = stateL1.events.find((e) => e.type === 'music');
+    expect(musicL1).toEqual({
+      type: 'music',
+      track: 'mus/7b',
+      ambience: 'amb/7',
+      boss: false,
+    });
   });
 });
 
