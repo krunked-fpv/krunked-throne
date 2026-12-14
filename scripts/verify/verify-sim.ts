@@ -366,8 +366,8 @@ function runCampaignProgressionSoak(): string {
   let cachedGoalTx = -1;
   let cachedGoalTy = -1;
   let cachedMap: WorldMap | null = null;
-  let lastPlayerX = state.player.x;
-  let lastPlayerY = state.player.y;
+  let stallAnchorX = state.player.x;
+  let stallAnchorY = state.player.y;
   let stallTicks = 0;
 
   const MAX_TICKS_PER_AREA = 3000;
@@ -568,11 +568,17 @@ function runCampaignProgressionSoak(): string {
       areaTicks += 1;
       assertSimInvariants(state, `campaign:${state.areaCode}@L${state.loop}`);
 
-      const moved = Math.hypot(state.player.x - lastPlayerX, state.player.y - lastPlayerY);
+      // Track net displacement from an anchor so 2-tick ping-pong oscillations against
+      // cylindrical props (e.g. 7-3 pillars) still trigger the obstacle-clearing stall breaker.
+      const netMoved = Math.hypot(state.player.x - stallAnchorX, state.player.y - stallAnchorY);
       const pursuingGoal = hasCombatGoal || (state.portal.active && !state.portal.entered);
-      stallTicks = moved < 0.35 && pursuingGoal ? stallTicks + 1 : 0;
-      lastPlayerX = state.player.x;
-      lastPlayerY = state.player.y;
+      if (!pursuingGoal || netMoved >= 6) {
+        stallAnchorX = state.player.x;
+        stallAnchorY = state.player.y;
+        stallTicks = 0;
+      } else {
+        stallTicks += 1;
+      }
     }
 
     // Check if we transitioned to the next area!
@@ -601,6 +607,8 @@ function runCampaignProgressionSoak(): string {
       seqIdx += 1;
       areaTicks = 0;
       cachedMap = null;
+      stallAnchorX = state.player.x;
+      stallAnchorY = state.player.y;
       stallTicks = 0;
     }
 
