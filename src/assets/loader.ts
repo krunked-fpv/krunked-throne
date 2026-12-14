@@ -6,7 +6,7 @@ import {
   type AssetModePreference,
 } from './local-cache';
 
-export type TextureImageSource = HTMLImageElement | HTMLCanvasElement | OffscreenCanvas;
+export type TextureImageSource = HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap;
 export type AssetBundleOrigin = 'steam-server' | 'steam-local' | 'fallback';
 
 export interface AssetBundle {
@@ -408,8 +408,86 @@ export async function overlayBuiltinRasterAtlas(bundle: AssetBundle): Promise<As
   return bundle;
 }
 
+function releaseCanvasSurface(src: TextureImageSource): void {
+  if (typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement) {
+    src.width = 0;
+    src.height = 0;
+  } else if (typeof OffscreenCanvas !== 'undefined' && src instanceof OffscreenCanvas) {
+    src.width = 0;
+    src.height = 0;
+  }
+}
+
+function isMutableCanvasSource(src: TextureImageSource): src is HTMLCanvasElement | OffscreenCanvas {
+  if (typeof HTMLCanvasElement !== 'undefined' && src instanceof HTMLCanvasElement) return true;
+  if (typeof OffscreenCanvas !== 'undefined' && src instanceof OffscreenCanvas) return true;
+  return false;
+}
+
+/**
+ * Releases unreferenced procedural fallback pages and freezes active procedural `<canvas>`
+ * pages into immutable `ImageBitmap` GPU textures when supported by the browser, eliminating
+ * Android Chrome Skia software-canvas synchronization/upload stalls.
+ */
+export async function freezeFallbackTextures(bundle: AssetBundle): Promise<AssetBundle> {
+  if (bundle.sourceMode !== 'fallback' || bundle.textures.size === 0) {
+    return bundle;
+  }
+
+  const referencedIds = new Set<number>();
+  for (const spr of Object.values(bundle.manifest.sprites)) {
+    for (let i = 0; i < spr.frames.length; i++) {
+      referencedIds.add(spr.frames[i]!.textureId);
+    }
+  }
+  for (const font of Object.values(bundle.manifest.fonts)) {
+    referencedIds.add(font.tpag.textureId);
+  }
+
+  const createdBitmaps: ImageBitmap[] = [];
+  const canCreateBitmap = typeof createImageBitmap === 'function';
+
+  for (const page of bundle.manifest.textures) {
+    if (page.groupName !== 'fallback') continue;
+    const src = bundle.textures.get(page.id);
+    if (!src) continue;
+    if (!referencedIds.has(page.id)) {
+      releaseCanvasSurface(src);
+      bundle.textures.delete(page.id);
+      continue;
+    }
+    if (canCreateBitmap && isMutableCanvasSource(src)) {
+      try {
+        const bitmap = await createImageBitmap(src);
+        bundle.textures.set(page.id, bitmap);
+        createdBitmaps.push(bitmap);
+        releaseCanvasSurface(src);
+      } catch {
+        // Keep original compact <=2048x2048 canvas seamlessly if createImageBitmap fails
+      }
+    }
+  }
+
+  if (createdBitmaps.length > 0) {
+    const prevDispose = bundle.dispose;
+    bundle.dispose = () => {
+      for (let i = 0; i < createdBitmaps.length; i++) {
+        try {
+          createdBitmaps[i]!.close();
+        } catch {
+          // ignore
+        }
+      }
+      prevDispose?.();
+    };
+  }
+
+  return bundle;
+}
+
 async function applyBuiltinOverlays(bundle: AssetBundle): Promise<AssetBundle> {
   await Promise.all([overlayBuiltinRasterAtlas(bundle), overlayBuiltinMusicManifest(bundle)]);
+  await freezeFallbackTextures(bundle);
   return bundle;
 }
 

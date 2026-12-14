@@ -10,8 +10,6 @@ import { MUTANTS } from '@/data/mutants';
 import { WEAPONS } from '@/data/weapons';
 import type { AssetBundle, TextureImageSource } from './loader';
 import {
-  ATLAS_PAGE_HEIGHT,
-  ATLAS_PAGE_WIDTH,
   type DrawCtx,
   FallbackAtlasBuilder,
   type PlacedDrawOp,
@@ -26,7 +24,7 @@ const FALLBACK_GENERATED_AT = '1970-01-01T00:00:00.000Z';
 interface BuiltFallback {
   manifest: AssetManifest;
   drawOps: PlacedDrawOp[];
-  pageCount: number;
+  pageDims: Array<{ width: number; height: number }>;
 }
 
 function collectFallbackSoundNames(): string[] {
@@ -165,16 +163,19 @@ function buildFallbackData(): BuiltFallback {
     BigGenerator: { id: 11, name: 'BigGenerator', spriteId: spriteIdOf('sprBigGenerator'), spriteName: 'sprBigGenerator', visible: true, solid: true, depth: -2, persistent: false, parentId: -1, textureMaskId: -1 },
   };
 
-  // 6. Register every allocated 2048x2048 texture page (0, 1, 2, ...)
+  // 6. Register every allocated <=2048x2048 tight-packed texture page (0, 1, 2, ...)
   const pageCount = b.getPageCount();
+  const pageDims: Array<{ width: number; height: number }> = [];
   const textures: TexturePageDef[] = [];
   for (let id = 0; id < pageCount; id++) {
+    const dims = b.getPageDimensions(id);
+    pageDims.push(dims);
     textures.push({
       id,
       groupName: 'fallback',
       file: id === 0 ? 'fallback_atlas.png' : `fallback_atlas_${id}.png`,
-      width: ATLAS_PAGE_WIDTH,
-      height: ATLAS_PAGE_HEIGHT,
+      width: dims.width,
+      height: dims.height,
       embedded: true,
     });
   }
@@ -230,7 +231,7 @@ function buildFallbackData(): BuiltFallback {
     },
   };
 
-  return { manifest, drawOps: b.drawOps, pageCount };
+  return { manifest, drawOps: b.drawOps, pageDims };
 }
 
 function createCanvasSurface(w: number, h: number): { canvas: TextureImageSource; ctx: DrawCtx } | null {
@@ -250,19 +251,20 @@ function createCanvasSurface(w: number, h: number): { canvas: TextureImageSource
 
 function renderFallbackPages(
   drawOps: readonly PlacedDrawOp[],
-  pageCount: number,
+  pageDims: readonly { width: number; height: number }[],
 ): Map<number, TextureImageSource> {
   const textures = new Map<number, TextureImageSource>();
   const ctxByPage = new Map<number, DrawCtx>();
 
-  for (let page = 0; page < pageCount; page++) {
-    const surface = createCanvasSurface(ATLAS_PAGE_WIDTH, ATLAS_PAGE_HEIGHT);
+  for (let page = 0; page < pageDims.length; page++) {
+    const dims = pageDims[page]!;
+    const surface = createCanvasSurface(dims.width, dims.height);
     if (!surface) {
       // Headless Node environment without DOM/OffscreenCanvas: return empty texture map cleanly
       return textures;
     }
     surface.ctx.imageSmoothingEnabled = false;
-    surface.ctx.clearRect(0, 0, ATLAS_PAGE_WIDTH, ATLAS_PAGE_HEIGHT);
+    surface.ctx.clearRect(0, 0, dims.width, dims.height);
     textures.set(page, surface.canvas);
     ctxByPage.set(page, surface.ctx);
   }
@@ -296,8 +298,8 @@ export function createFallbackManifest(): AssetManifest {
  * pixel-art atlas canvas page(s) in browser environments (or DOM-free in Node).
  */
 export function createFallbackBundle(): AssetBundle {
-  const { manifest, drawOps, pageCount } = buildFallbackData();
-  const textures = renderFallbackPages(drawOps, pageCount);
+  const { manifest, drawOps, pageDims } = buildFallbackData();
+  const textures = renderFallbackPages(drawOps, pageDims);
   return {
     manifest,
     textures,

@@ -19,7 +19,9 @@ import {
   type MusicMode,
   type MutantId,
   type MutationId,
+  type PerfSnapshot,
   type PlaytestTelemetry,
+  type RenderPhaseTimings,
   type RenderSettings,
   type SimEvent,
   type SimState,
@@ -28,6 +30,7 @@ import {
 import {
   clearCachedLocalAssets,
   createFallbackBundle,
+  freezeFallbackTextures,
   getAssetModePreference,
   hasCachedLocalAssets,
   hasManifestMusicTracks,
@@ -76,6 +79,7 @@ import {
 import { BSKIN_UNLOCK_HINTS, MUTANT_UNLOCK_HINTS } from '@/ui/menus';
 import { createGameDataProvider } from './data-adapter';
 import { DevPlaytestOverlay } from './debug-overlay';
+import { PerfMonitor, isPerfOverlayQueryEnabled, type PerfFrameMeta } from './perf-monitor';
 import { createReadOnlyQaBridge } from './qa-telemetry';
 
 const CORE_12_MUTANTS: readonly MutantId[] = [
@@ -467,6 +471,14 @@ export class GameApp {
   private simWindowStartMs = 0;
   private measuredSimHz = SIM_HZ;
   private consoleErrors: string[] = [];
+  private readonly perfMonitor = new PerfMonitor(false);
+  private readonly phaseTimingScratch: RenderPhaseTimings = { flrMs: 0, entMs: 0, lgtMs: 0 };
+  private frameSimMs = 0;
+  private frameHudMs = 0;
+  private lastRafMs = 0;
+  private lastBackingW = 0;
+  private lastBackingH = 0;
+  private lastHideCursor: boolean | null = null;
 
   // Last routed music context signature to avoid redundant routeContext churn
   private lastMusicSignature = '';
@@ -529,6 +541,7 @@ export class GameApp {
 
     // Determine preferred asset mode (supports ?assets=builtin / ?fallback=1 query params for instant testing)
     const search = typeof window !== 'undefined' ? window.location.search : '';
+    this.perfMonitor.setEnabled(isPerfOverlayQueryEnabled(search));
     const forceBuiltinQuery =
       search.includes('assets=builtin') || search.includes('fallback=1');
     const modePreference = forceBuiltinQuery ? 'builtin' : getAssetModePreference();
@@ -775,6 +788,15 @@ export class GameApp {
     }
 
     this.renderer.applyCanvasSize(this.canvas, renderSettings, { width: availW, height: availH });
+    if (
+      (this.lastBackingW > 0 || this.lastBackingH > 0) &&
+      (this.canvas.width !== this.lastBackingW || this.canvas.height !== this.lastBackingH)
+    ) {
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.perfMonitor.recordResize(nowMs);
+    }
+    this.lastBackingW = this.canvas.width;
+    this.lastBackingH = this.canvas.height;
     const { width: targetW, height: targetH } = this.renderer.getLogicalSize();
     const curW = parseFloat(this.canvas.style.width) || targetW;
     const curH = parseFloat(this.canvas.style.height) || targetH;
@@ -868,12 +890,36 @@ export class GameApp {
     this.measuredFps = initTarget === 0 ? 120 : initTarget;
 
     const frame = (ts: number): void => {
-      const rawDt = Math.max(0, (ts - this.lastFrameMs) / 1000);
+      const workStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const rawIntervalMs = Math.max(0, ts - this.lastFrameMs);
+      const rawDt = rawIntervalMs / 1000;
       this.lastFrameMs = ts;
+      this.lastRafMs = rawIntervalMs;
       const dt = Math.min(rawDt, 0.1);
       this.timeSec += dt;
 
+      this.frameSimMs = 0;
+      this.frameHudMs = 0;
+      this.phaseTimingScratch.flrMs = 0;
+      this.phaseTimingScratch.entMs = 0;
+      this.phaseTimingScratch.lgtMs = 0;
+
       this.tickAndRender(dt, ts);
+
+      const workEnd = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.perfMonitor.recordFrame(
+        {
+          nowMs: workEnd,
+          rafMs: this.lastRafMs,
+          workMs: Math.max(0, workEnd - workStart),
+          simMs: this.frameSimMs,
+          flrMs: this.phaseTimingScratch.flrMs,
+          entMs: this.phaseTimingScratch.entMs,
+          lgtMs: this.phaseTimingScratch.lgtMs,
+          hudMs: this.frameHudMs,
+        },
+        this.buildPerfMeta(),
+      );
 
       if (typeof requestAnimationFrame === 'function') {
         this.rafId = requestAnimationFrame(frame);
@@ -926,10 +972,12 @@ export class GameApp {
 
     this.input.setGameplayActive(this.screen === 'playing' && !this.playtestDrawerOpen);
     // Hide OS pointer during active combat for both KBM & Gamepad (keep visible when F9 Playtest Drawer is open)
-    this.canvas.classList.toggle(
-      'hide-cursor',
-      this.screen === 'playing' && !this.playtestDrawerOpen && this.input.getInputMode() !== 'touch',
-    );
+    const shouldHideCursor =
+      this.screen === 'playing' && !this.playtestDrawerOpen && this.input.getInputMode() !== 'touch';
+    if (this.lastHideCursor !== shouldHideCursor) {
+      this.lastHideCursor = shouldHideCursor;
+      this.canvas.classList.toggle('hide-cursor', shouldHideCursor);
+    }
 
     if (this.screen === 'playing' && this.simState) {
       if (this.playtestDrawerOpen) {
@@ -1009,7 +1057,11 @@ export class GameApp {
           }
         }
 
+        const tSim0 = typeof performance !== 'undefined' ? performance.now() : 0;
         this.runSingleSimTick(inputFrame);
+        if (typeof performance !== 'undefined') {
+          this.frameSimMs += performance.now() - tSim0;
+        }
         this.simAccumulator -= SIM_DT;
         stepsThisFrame += 1;
         this.simStepCount += 1;
@@ -1196,6 +1248,7 @@ export class GameApp {
         gamepadDebug: this.input.getGamepadDebugState(),
       });
       this.renderControllerToast(curSize.width, curSize.height, false);
+      this.perfMonitor.renderOverlay(this.ctx, this.canvas.width, this.canvas.height);
     }
     this.recordRenderedFrame(nowMs);
   }
@@ -1218,6 +1271,7 @@ export class GameApp {
       inputMode,
       gamepadFamily,
       suppressWorldOverlays,
+      this.phaseTimingScratch,
     );
   }
 
@@ -1295,6 +1349,7 @@ export class GameApp {
     const inputMode = this.input.getInputMode();
     const gpFamily = this.input.getGamepadInfo().family;
     this.renderWorldWithMode(state, renderSettings, interpAlpha, pointer, inputMode, gpFamily);
+    const tHud0 = typeof performance !== 'undefined' ? performance.now() : 0;
     this.renderHudWithMode(state, renderSettings, width, height, inputMode, gpFamily);
     // Strict visibility rule: renders ZERO pixels unless active touch mode is enabled
     this.input.renderTouchOverlay(
@@ -1305,6 +1360,45 @@ export class GameApp {
       this.timeSec,
     );
     this.renderControllerToast(width, height, true);
+    if (typeof performance !== 'undefined') {
+      this.frameHudMs = performance.now() - tHud0;
+    }
+    this.perfMonitor.renderOverlay(this.ctx, this.canvas.width, this.canvas.height);
+  }
+
+  private buildPerfMeta(): PerfFrameMeta {
+    let atlasW = 0;
+    let atlasH = 0;
+    const textures = this.bundle?.manifest?.textures;
+    if (textures && textures.length > 0) {
+      for (let i = 0; i < textures.length; i++) {
+        const tex = textures[i]!;
+        if (tex.groupName === 'fallback' && this.bundle.getTexture(tex.id)) {
+          if (tex.width * tex.height > atlasW * atlasH) {
+            atlasW = tex.width;
+            atlasH = tex.height;
+          }
+        }
+      }
+      if (atlasW === 0) {
+        atlasW = textures[0]!.width;
+        atlasH = textures[0]!.height;
+      }
+    }
+    const floorDims = this.renderer?.getFloorBuffer().getDimensions() ?? { width: 0, height: 0 };
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    return {
+      fps: this.measuredFps,
+      simHz: this.measuredSimHz,
+      backingW: this.canvas.width,
+      backingH: this.canvas.height,
+      renderScale: this.renderer?.getRenderScale() ?? 1,
+      dpr,
+      atlasW,
+      atlasH,
+      floorW: floorDims.width,
+      floorH: floorDims.height,
+    };
   }
 
   private formatControllerLabel(family: GamepadFamily): string {
@@ -2316,6 +2410,7 @@ export class GameApp {
       overlayBuiltinRasterAtlas(fallback),
       overlayBuiltinMusicManifest(fallback),
     ]);
+    await freezeFallbackTextures(fallback);
     const overlaid = fallback;
     if (seq !== this.assetSwitchSeq) {
       overlaid.dispose?.();
@@ -2478,6 +2573,18 @@ export class GameApp {
       },
 
       getRenderSample: () => this.renderer.getLastRenderSample(),
+
+      getPerfSnapshot: (): PerfSnapshot => {
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        return this.perfMonitor.getSnapshot(nowMs, this.buildPerfMeta());
+      },
+
+      isPerfOverlayEnabled: (): boolean => this.perfMonitor.isEnabled(),
+
+      setPerfOverlayEnabled: (enabled: boolean): void => {
+        this.perfMonitor.setEnabled(Boolean(enabled));
+        this.hasRenderedFirstFrame = false;
+      },
 
       getStateHash: (): string => {
         return this.simState ? hashSimState(this.simState) : 'no-sim';

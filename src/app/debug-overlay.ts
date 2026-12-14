@@ -82,6 +82,7 @@ export class DevPlaytestOverlay {
   private statusEl: HTMLPreElement | null = null;
   private godBtn: HTMLButtonElement | null = null;
   private infAmmoBtn: HTMLButtonElement | null = null;
+  private perfBtn: HTMLButtonElement | null = null;
   private weaponSelect: HTMLSelectElement | null = null;
   private selectedWeaponId = QUICK_WEAPONS[0]!.id;
   private visible = false;
@@ -250,6 +251,13 @@ export class DevPlaytestOverlay {
       this.refresh();
     });
     toggleRow.append(this.godBtn, this.infAmmoBtn);
+    this.perfBtn = this.makeBtn('Perf Strip: OFF', () => {
+      const cur = Boolean(this.bridge.isPerfOverlayEnabled?.());
+      this.bridge.setPerfOverlayEnabled?.(!cur);
+      this.refresh();
+    });
+    this.perfBtn.style.gridColumn = 'span 2';
+    toggleRow.append(this.perfBtn);
     root.appendChild(toggleRow);
 
     const actionCol = document.createElement('div');
@@ -338,6 +346,7 @@ export class DevPlaytestOverlay {
     this.statusEl = null;
     this.godBtn = null;
     this.infAmmoBtn = null;
+    this.perfBtn = null;
     this.weaponSelect = null;
   }
 
@@ -372,6 +381,7 @@ export class DevPlaytestOverlay {
 
     this.styleToggleButton(this.godBtn, 'God Mode', Boolean(t.godMode));
     this.styleToggleButton(this.infAmmoBtn, 'Infinite Ammo', Boolean(t.infiniteAmmo));
+    this.styleToggleButton(this.perfBtn, 'Perf Strip', Boolean(this.bridge.isPerfOverlayEnabled?.()));
 
     if (this.weaponSelect) {
       const held = t.weapons[t.activeSlot];

@@ -1,7 +1,7 @@
 import type { FontDef, FontGlyph, SpriteDef, TpagRect } from '@/contracts';
 
-export const ATLAS_PAGE_WIDTH = 4096;
-export const ATLAS_PAGE_HEIGHT = 4096;
+export const ATLAS_PAGE_WIDTH = 2048;
+export const ATLAS_PAGE_HEIGHT = 2048;
 
 export type DrawCtx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type DrawFn = (ctx: DrawCtx, x: number, y: number, w: number, h: number, frame: number) => void;
@@ -26,17 +26,53 @@ interface AtlasPageState {
   id: number;
   shelves: AtlasShelf[];
   nextY: number;
+  maxX: number;
+  maxY: number;
+  rightStripX: number;
+  rightStripTopY: number;
+  rightStripBottomY: number;
 }
 
 const PAD = 2;
 
+function alignUp16(val: number, maxVal: number): number {
+  const clamped = Math.max(16, Math.min(maxVal, Math.ceil(val)));
+  const aligned = (clamped + 15) & ~15;
+  return Math.min(maxVal, aligned);
+}
+
+function shelfRightLimit(page: AtlasPageState, shelfY: number, shelfH: number): number {
+  if (
+    page.rightStripBottomY > page.rightStripTopY &&
+    shelfY < page.rightStripBottomY &&
+    shelfY + shelfH + PAD > page.rightStripTopY
+  ) {
+    return page.rightStripX;
+  }
+  return ATLAS_PAGE_WIDTH;
+}
+
+function createPageState(id: number): AtlasPageState {
+  return {
+    id,
+    shelves: [],
+    nextY: PAD,
+    maxX: PAD,
+    maxY: PAD,
+    rightStripX: ATLAS_PAGE_WIDTH,
+    rightStripTopY: 0,
+    rightStripBottomY: 0,
+  };
+}
+
 /**
- * Multi-page 2048x2048 shelf-packing procedural texture atlas builder.
+ * Multi-page <=2048x2048 shelf-packing procedural texture atlas builder.
  * Automatically spawns new texture pages (textureId 0, 1, 2, ...) whenever a page fills,
- * guaranteeing zero overflow while tightly packing same-height shelves for fast GPU upload.
+ * and tight-packs each page's allocated width/height to actual used shelf bounds so mobile
+ * Canvas2D/Skia never allocates a 64 MB 4096x4096 mutable backing surface.
  */
 export class FallbackAtlasBuilder {
-  private pages: AtlasPageState[] = [{ id: 0, shelves: [], nextY: PAD }];
+  private pages: AtlasPageState[] = [createPageState(0)];
   private nextSpriteId = 0;
 
   readonly sprites: Record<string, SpriteDef> = {};
@@ -48,6 +84,17 @@ export class FallbackAtlasBuilder {
     return this.pages.length;
   }
 
+  getPageDimensions(pageId: number): { width: number; height: number } {
+    const page = this.pages[pageId];
+    if (!page) {
+      return { width: 16, height: 16 };
+    }
+    return {
+      width: alignUp16(page.maxX, ATLAS_PAGE_WIDTH),
+      height: alignUp16(Math.max(page.nextY, page.maxY), ATLAS_PAGE_HEIGHT),
+    };
+  }
+
   hasSprite(name: string): boolean {
     return Object.prototype.hasOwnProperty.call(this.sprites, name);
   }
@@ -55,6 +102,27 @@ export class FallbackAtlasBuilder {
   allocRect(w: number, h: number): TpagRect {
     if (w <= 0 || h <= 0 || w + PAD * 2 > ATLAS_PAGE_WIDTH || h + PAD * 2 > ATLAS_PAGE_HEIGHT) {
       throw new Error(`Sprite dimensions ${w}x${h} exceed atlas page size ${ATLAS_PAGE_WIDTH}x${ATLAS_PAGE_HEIGHT}`);
+    }
+
+    // Very tall narrow strips (e.g. 48x960 sprCarpet): tuck into a right-edge column starting at
+    // page.nextY so they never open a 960px-tall full-width shelf wasting ~2M pixels.
+    if (h >= 256 && w <= 128) {
+      for (let pIdx = 0; pIdx < this.pages.length; pIdx++) {
+        const page = this.pages[pIdx]!;
+        const stripTop = page.nextY;
+        const stripX = page.rightStripX - w - PAD;
+        if (stripX >= PAD + 256 && stripTop + h + PAD <= ATLAS_PAGE_HEIGHT) {
+          page.rightStripX = stripX;
+          if (page.rightStripBottomY <= page.rightStripTopY) {
+            page.rightStripTopY = stripTop;
+          }
+          page.rightStripBottomY = Math.max(page.rightStripBottomY, stripTop + h + PAD);
+          page.maxX = Math.max(page.maxX, stripX + w + PAD);
+          page.maxY = Math.max(page.maxY, stripTop + h + PAD);
+          this.tpagCount++;
+          return this.makeRect(stripX, stripTop, w, h, page.id);
+        }
+      }
     }
 
     // Try placing on an existing shelf with closely matching height on any existing page
@@ -65,7 +133,8 @@ export class FallbackAtlasBuilder {
 
       for (let sIdx = 0; sIdx < page.shelves.length; sIdx++) {
         const shelf = page.shelves[sIdx]!;
-        if (shelf.height >= h && shelf.cursorX + w + PAD <= ATLAS_PAGE_WIDTH) {
+        const rightLimit = shelfRightLimit(page, shelf.y, shelf.height);
+        if (shelf.height >= h && shelf.cursorX + w + PAD <= rightLimit) {
           const waste = shelf.height - h;
           if (waste <= Math.max(8, Math.floor(h * 0.45)) && waste < bestWaste) {
             bestWaste = waste;
@@ -77,12 +146,14 @@ export class FallbackAtlasBuilder {
       if (bestShelf) {
         const rect = this.makeRect(bestShelf.cursorX, bestShelf.y, w, h, page.id);
         bestShelf.cursorX += w + PAD;
+        if (bestShelf.cursorX > page.maxX) page.maxX = bestShelf.cursorX;
         this.tpagCount++;
         return rect;
       }
 
       // Open a new shelf on this page if vertical space remains
-      if (page.nextY + h + PAD <= ATLAS_PAGE_HEIGHT) {
+      const newShelfRightLimit = shelfRightLimit(page, page.nextY, h);
+      if (page.nextY + h + PAD <= ATLAS_PAGE_HEIGHT && PAD + w + PAD <= newShelfRightLimit) {
         const newShelf: AtlasShelf = {
           y: page.nextY,
           height: h,
@@ -90,6 +161,8 @@ export class FallbackAtlasBuilder {
         };
         page.shelves.push(newShelf);
         page.nextY += h + PAD;
+        if (newShelf.cursorX > page.maxX) page.maxX = newShelf.cursorX;
+        if (page.nextY > page.maxY) page.maxY = page.nextY;
         this.tpagCount++;
         return this.makeRect(PAD, newShelf.y, w, h, page.id);
       }
@@ -99,7 +172,8 @@ export class FallbackAtlasBuilder {
       let fallbackWaste = Infinity;
       for (let sIdx = 0; sIdx < page.shelves.length; sIdx++) {
         const shelf = page.shelves[sIdx]!;
-        if (shelf.height >= h && shelf.cursorX + w + PAD <= ATLAS_PAGE_WIDTH) {
+        const rightLimit = shelfRightLimit(page, shelf.y, shelf.height);
+        if (shelf.height >= h && shelf.cursorX + w + PAD <= rightLimit) {
           const waste = shelf.height - h;
           if (waste < fallbackWaste) {
             fallbackWaste = waste;
@@ -110,25 +184,26 @@ export class FallbackAtlasBuilder {
       if (fallbackShelf) {
         const rect = this.makeRect(fallbackShelf.cursorX, fallbackShelf.y, w, h, page.id);
         fallbackShelf.cursorX += w + PAD;
+        if (fallbackShelf.cursorX > page.maxX) page.maxX = fallbackShelf.cursorX;
         this.tpagCount++;
         return rect;
       }
     }
 
-    // All existing pages are full: automatically allocate a brand-new 2048x2048 texture page
-    const newPageId = this.pages.length;
+    // All existing pages are full: automatically allocate a brand-new <=2048x2048 texture page
+    const newPage = createPageState(this.pages.length);
     const firstShelf: AtlasShelf = {
       y: PAD,
       height: h,
       cursorX: PAD + w + PAD,
     };
-    this.pages.push({
-      id: newPageId,
-      shelves: [firstShelf],
-      nextY: PAD + h + PAD,
-    });
+    newPage.shelves.push(firstShelf);
+    newPage.nextY = PAD + h + PAD;
+    newPage.maxX = firstShelf.cursorX;
+    newPage.maxY = newPage.nextY;
+    this.pages.push(newPage);
     this.tpagCount++;
-    return this.makeRect(PAD, PAD, w, h, newPageId);
+    return this.makeRect(PAD, PAD, w, h, newPage.id);
   }
 
   private makeRect(srcX: number, srcY: number, w: number, h: number, textureId: number): TpagRect {

@@ -324,6 +324,14 @@ export class TouchControlsManager {
   private pickupPressed = false;
   private pausePressed = false;
 
+  // Browser-only tiny offscreen sprite caches eliminating per-frame arc() & micro-label fillRect() churn
+  private idleStickCache = new Map<string, { canvas: HTMLCanvasElement; pad: number }>();
+  private activeStickPartsCache = new Map<
+    string,
+    { socket: HTMLCanvasElement; socketPad: number; knob: HTMLCanvasElement; knobPad: number }
+  >();
+  private triggerCache = new Map<string, { canvas: HTMLCanvasElement; pad: number }>();
+
   setLogicalSize(width: number, height: number): void {
     this.logicalWidth = Math.max(1, width);
     this.logicalHeight = Math.max(1, height);
@@ -645,7 +653,147 @@ export class TouchControlsManager {
     ctx.restore();
   }
 
+  private createSpriteCanvas(w: number, h: number): HTMLCanvasElement | null {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return null;
+    }
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+
+  private getCachedIdleStick(
+    radius: number,
+    isAimStick: boolean,
+  ): { canvas: HTMLCanvasElement; pad: number } | null {
+    const key = `${isAimStick ? 'aim' : 'move'}:${radius}`;
+    const cached = this.idleStickCache.get(key);
+    if (cached) return cached;
+
+    const pad = radius + 4;
+    const size = pad * 2;
+    const canvas = this.createSpriteCanvas(size, size);
+    if (!canvas) return null;
+    const sctx = canvas.getContext('2d');
+    if (!sctx) return null;
+
+    sctx.imageSmoothingEnabled = false;
+    sctx.clearRect(0, 0, size, size);
+    const dummyStick = createEmptyStick();
+    const dummyHome: TouchStickHome = { x: pad, y: pad, radius };
+    this.renderVirtualStickDirect(sctx, dummyStick, dummyHome, isAimStick);
+
+    const entry = { canvas, pad };
+    this.idleStickCache.set(key, entry);
+    return entry;
+  }
+
+  private getCachedGhostTrigger(
+    r: TouchTriggerRect,
+    pressed: boolean,
+  ): { canvas: HTMLCanvasElement; pad: number } | null {
+    const key = `${r.id}:${r.w}x${r.h}:${pressed ? 1 : 0}`;
+    const cached = this.triggerCache.get(key);
+    if (cached) return cached;
+
+    const pad = 2;
+    const canvas = this.createSpriteCanvas(r.w + pad * 2, r.h + pad * 2);
+    if (!canvas) return null;
+    const sctx = canvas.getContext('2d');
+    if (!sctx) return null;
+
+    sctx.imageSmoothingEnabled = false;
+    sctx.clearRect(0, 0, canvas.width, canvas.height);
+    const localRect: TouchTriggerRect = { ...r, x: pad, y: pad };
+    this.renderGhostTriggerDirect(sctx, localRect, pressed, 1);
+
+    const entry = { canvas, pad };
+    this.triggerCache.set(key, entry);
+    return entry;
+  }
+
+  private getCachedActiveStickParts(
+    radius: number,
+    isAimStick: boolean,
+    firing: boolean,
+  ): { socket: HTMLCanvasElement; socketPad: number; knob: HTMLCanvasElement; knobPad: number } | null {
+    const key = `${isAimStick ? 'aim' : 'move'}:${radius}:${firing ? 1 : 0}`;
+    const cached = this.activeStickPartsCache.get(key);
+    if (cached) return cached;
+
+    const socketPad = radius + 4;
+    const socketSize = socketPad * 2;
+    const socket = this.createSpriteCanvas(socketSize, socketSize);
+    if (!socket) return null;
+    const sctx = socket.getContext('2d');
+    if (!sctx) return null;
+    sctx.imageSmoothingEnabled = false;
+    sctx.clearRect(0, 0, socketSize, socketSize);
+    this.drawStickSocket(sctx, socketPad, socketPad, radius, isAimStick, firing, STICK_ACTIVE_OPACITY, 1);
+
+    const knobPad = 14;
+    const knobSize = knobPad * 2;
+    const knob = this.createSpriteCanvas(knobSize, knobSize);
+    if (!knob) return null;
+    const kctx = knob.getContext('2d');
+    if (!kctx) return null;
+    kctx.imageSmoothingEnabled = false;
+    kctx.clearRect(0, 0, knobSize, knobSize);
+    this.drawStickKnob(kctx, knobPad + 0.5, knobPad + 0.5, isAimStick, firing, STICK_ACTIVE_OPACITY);
+
+    const entry = { socket, socketPad, knob, knobPad };
+    this.activeStickPartsCache.set(key, entry);
+    return entry;
+  }
+
   private renderVirtualStick(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    stick: FloatingStickState,
+    home: TouchStickHome,
+    isAimStick: boolean,
+  ): void {
+    const engage = clamp(stick.alpha, 0, 1);
+    if (engage <= 0.001) {
+      const cached = this.getCachedIdleStick(home.radius, isAimStick);
+      if (cached) {
+        ctx.drawImage(cached.canvas, Math.round(home.x) - cached.pad, Math.round(home.y) - cached.pad);
+        return;
+      }
+    } else if (engage >= 0.99) {
+      const firing = isAimStick && stick.active && stick.firing;
+      const parts = this.getCachedActiveStickParts(home.radius, isAimStick, firing);
+      if (parts) {
+        const hasFloating = stick.originX !== 0 || stick.originY !== 0;
+        const rawOx = hasFloating ? stick.originX : home.x;
+        const rawOy = hasFloating ? stick.originY : home.y;
+        const knobDx = hasFloating ? stick.currentX - stick.originX : 0;
+        const knobDy = hasFloating ? stick.currentY - stick.originY : 0;
+        const rx = Math.round(rawOx);
+        const ry = Math.round(rawOy);
+        const rkx = Math.round(rawOx + knobDx);
+        const rky = Math.round(rawOy + knobDy);
+        ctx.drawImage(parts.socket, rx - parts.socketPad, ry - parts.socketPad);
+        if (stick.magnitude > 0.05) {
+          ctx.strokeStyle = firing
+            ? `rgba(255, 168, 76, ${(0.68 * STICK_ACTIVE_OPACITY).toFixed(3)})`
+            : isAimStick
+              ? `rgba(255, 224, 110, ${(0.48 * STICK_ACTIVE_OPACITY).toFixed(3)})`
+              : `rgba(216, 234, 255, ${(0.44 * STICK_ACTIVE_OPACITY).toFixed(3)})`;
+          ctx.lineWidth = firing ? 2 : 1.5;
+          ctx.beginPath();
+          ctx.moveTo(rx + 0.5, ry + 0.5);
+          ctx.lineTo(rkx + 0.5, rky + 0.5);
+          ctx.stroke();
+        }
+        ctx.drawImage(parts.knob, rkx - parts.knobPad, rky - parts.knobPad);
+        return;
+      }
+    }
+    this.renderVirtualStickDirect(ctx, stick, home, isAimStick);
+  }
+
+  private renderVirtualStickDirect(
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
     stick: FloatingStickState,
     home: TouchStickHome,
@@ -662,13 +810,44 @@ export class TouchControlsManager {
     const knobDx = hasFloating ? (stick.currentX - stick.originX) * engage : 0;
     const knobDy = hasFloating ? (stick.currentY - stick.originY) * engage : 0;
 
-    const ox = Math.round(rawOx) + 0.5;
-    const oy = Math.round(rawOy) + 0.5;
-    const kx = Math.round(rawOx + knobDx) + 0.5;
-    const ky = Math.round(rawOy + knobDy) + 0.5;
     const rx = Math.round(rawOx);
     const ry = Math.round(rawOy);
+    const ox = rx + 0.5;
+    const oy = ry + 0.5;
+    const kx = Math.round(rawOx + knobDx) + 0.5;
+    const ky = Math.round(rawOy + knobDy) + 0.5;
     const firing = isAimStick && stick.active && stick.firing;
+
+    this.drawStickSocket(ctx, rx, ry, radius, isAimStick, firing, opacity, engage);
+
+    if (stick.magnitude > 0.05 && engage > 0.01) {
+      ctx.strokeStyle = firing
+        ? `rgba(255, 168, 76, ${(0.68 * opacity).toFixed(3)})`
+        : isAimStick
+          ? `rgba(255, 224, 110, ${(0.48 * opacity).toFixed(3)})`
+          : `rgba(216, 234, 255, ${(0.44 * opacity).toFixed(3)})`;
+      ctx.lineWidth = firing ? 2 : 1.5;
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(kx, ky);
+      ctx.stroke();
+    }
+
+    this.drawStickKnob(ctx, kx, ky, isAimStick, firing, opacity);
+  }
+
+  private drawStickSocket(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    rx: number,
+    ry: number,
+    radius: number,
+    isAimStick: boolean,
+    firing: boolean,
+    opacity: number,
+    engage: number,
+  ): void {
+    const ox = rx + 0.5;
+    const oy = ry + 0.5;
 
     // 1. Translucent frosted dark-glass circular socket/well fill + subtle dark contrast halo
     ctx.fillStyle = firing
@@ -754,23 +933,19 @@ export class TouchControlsManager {
         : `rgba(220, 236, 255, ${labelAlpha.toFixed(3)})`;
     drawMicroLabel(ctx, labelText, rx, labelY);
 
-    // 6. Subtle center anchor dot + directional translucent tether line when deflected
+    // 6. Subtle center anchor dot
     ctx.fillStyle = `rgba(255, 255, 255, ${(0.28 * opacity).toFixed(3)})`;
     ctx.fillRect(rx - 1, ry - 1, 2, 2);
+  }
 
-    if (stick.magnitude > 0.05 && engage > 0.01) {
-      ctx.strokeStyle = firing
-        ? `rgba(255, 168, 76, ${(0.68 * opacity).toFixed(3)})`
-        : isAimStick
-          ? `rgba(255, 224, 110, ${(0.48 * opacity).toFixed(3)})`
-          : `rgba(216, 234, 255, ${(0.44 * opacity).toFixed(3)})`;
-      ctx.lineWidth = firing ? 2 : 1.5;
-      ctx.beginPath();
-      ctx.moveTo(ox, oy);
-      ctx.lineTo(kx, ky);
-      ctx.stroke();
-    }
-
+  private drawStickKnob(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    kx: number,
+    ky: number,
+    isAimStick: boolean,
+    firing: boolean,
+    opacity: number,
+  ): void {
     // 7. Translucent 3D-shaded analog thumbstick knob/cap
     const knobR = isAimStick ? 9 : 8.5;
 
@@ -833,6 +1008,34 @@ export class TouchControlsManager {
     timeSec: number,
   ): void {
     let baseAlpha = pressed ? 0.84 : 0.42;
+
+    if (r.id === 'pickup' && !pressed) {
+      baseAlpha = nearbyInteractable
+        ? 0.64 + 0.12 * Math.sin(timeSec * 6.5)
+        : 0.3;
+    } else if (r.id === 'pause' && !pressed) {
+      baseAlpha = 0.38;
+    }
+
+    const finalAlpha = clamp(baseAlpha, 0.2, 0.9);
+    const cached = this.getCachedGhostTrigger(r, pressed);
+    if (cached) {
+      const prevAlpha = ctx.globalAlpha;
+      ctx.globalAlpha = prevAlpha * finalAlpha;
+      ctx.drawImage(cached.canvas, r.x - cached.pad, r.y - cached.pad);
+      ctx.globalAlpha = prevAlpha;
+      return;
+    }
+
+    this.renderGhostTriggerDirect(ctx, r, pressed, finalAlpha);
+  }
+
+  private renderGhostTriggerDirect(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    r: TouchTriggerRect,
+    pressed: boolean,
+    finalAlpha: number,
+  ): void {
     let accent = '#e4e8f4';
 
     if (r.id === 'active') {
@@ -841,18 +1044,12 @@ export class TouchControlsManager {
       accent = '#78c8ff';
     } else if (r.id === 'pickup') {
       accent = '#ffe047';
-      if (!pressed) {
-        baseAlpha = nearbyInteractable
-          ? 0.64 + 0.12 * Math.sin(timeSec * 6.5)
-          : 0.3;
-      }
     } else if (r.id === 'pause') {
       accent = '#e4e8f4';
-      if (!pressed) baseAlpha = 0.38;
     }
 
     ctx.save();
-    ctx.globalAlpha = clamp(baseAlpha, 0.2, 0.9);
+    ctx.globalAlpha = finalAlpha;
 
     // Subtle dark pixel outer halo + translucent dark backing so triggers stay legible on bright Desert sand & snow
     ctx.fillStyle = 'rgba(6, 4, 12, 0.52)';

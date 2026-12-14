@@ -47,6 +47,7 @@ export {
   SOUTH_WALL_OCCLUSION_FOOT_OFFSET,
   clampCenteredLabelX,
   clampWorldOverlayY,
+  computeBackingRenderScale,
   computeHeldWeaponAnchor,
   isSmoothMotionEnabled,
   isSouthOccludingWallTile,

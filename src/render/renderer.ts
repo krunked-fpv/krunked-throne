@@ -16,13 +16,14 @@ import {
   type ProjectileEntity,
   type PropEntity,
   type RenderMotionSample,
+  type RenderPhaseTimings,
   type RenderSettings,
   type SimEvent,
   type SimState,
   type WorldMap,
 } from '@/contracts';
 import { type AssetBundle } from '@/assets';
-import { getGamepadGlyphs } from '@/input';
+import { detectMobileOrTouchEnvironment, getGamepadGlyphs } from '@/input';
 import {
   BIOME_FALLBACK_PALETTES,
   BIOME_SPRITE_NUMBER,
@@ -845,6 +846,49 @@ const BUILTIN_WALL_SHADOWS: Readonly<Partial<Record<BiomeId, { near: string; far
  * persistent FloorBuffer, 2.5D autotiled walls, strict Y-sorting, weapon aim-order
  * layering, combat juice FX, biome ambient particles, darkness/glow pass, and crosshair.
  */
+function createWallLayerCanvas(w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return c;
+  }
+  return null;
+}
+
+/**
+ * Computes the integer backing-canvas pixel scale (`1..4` desktop, capped `<= 2` on coarse-pointer
+ * touch devices) with fractional-DPR hysteresis so mobile viewports (e.g. DPR 2.625) never thrash
+ * canvas reallocations or allocate huge 3x/4x Canvas2D backing stores when GPU pixelated scaling is free.
+ */
+export function computeBackingRenderScale(
+  finalScale: number,
+  dpr: number,
+  smoothMotion: boolean,
+  isCoarseMobile: boolean,
+  prevScale?: number,
+): number {
+  if (!smoothMotion) return 1;
+  const clampedDpr = Math.max(1, Math.min(2, Number.isFinite(dpr) && dpr > 0 ? dpr : 1));
+  const maxScale = isCoarseMobile ? 2 : 4;
+  const physicalScale = Math.max(1, finalScale * clampedDpr);
+  if (
+    prevScale !== undefined &&
+    Number.isInteger(prevScale) &&
+    prevScale >= 1 &&
+    prevScale <= maxScale &&
+    Math.abs(physicalScale - prevScale) < 0.58
+  ) {
+    return prevScale;
+  }
+  const rounded = Math.round(physicalScale);
+  const candidate =
+    Math.abs(physicalScale - rounded) < 0.02
+      ? Math.max(1, Math.min(maxScale, rounded))
+      : Math.max(2, Math.min(maxScale, rounded));
+  return Math.max(1, Math.min(maxScale, candidate));
+}
+
 export class GameRenderer {
   private bundle: AssetBundle;
   private data: UiDataProvider;
@@ -858,6 +902,10 @@ export class GameRenderer {
   private lastMapRef: WorldMap | null = null;
   private lastAreaKey = '';
   private wallRenderMask: Uint8Array | null = null;
+  private wallBaseCanvas: HTMLCanvasElement | null = null;
+  private wallBaseCtx: CanvasRenderingContext2D | null = null;
+  private wallBaseDirty = true;
+  private readonly wallBasePad = 16;
   private floatingTexts: FloatingText[] = [];
   private transientParticles: TransientParticle[] = [];
   private smokePuffs: SmokePuff[] = [];
@@ -952,11 +1000,13 @@ export class GameRenderer {
     this.fonts.setBundle(bundle);
     this.floorBuffer.setBundle(bundle);
     this.lastMapRef = null;
+    this.wallBaseDirty = true;
   }
 
   setDataProvider(data: UiDataProvider): void {
     this.data = data;
     this.floorBuffer.setDataProvider(data);
+    this.wallBaseDirty = true;
   }
 
   getBundle(): AssetBundle {
@@ -1148,18 +1198,21 @@ export class GameRenderer {
           ? intScale
           : scale;
       if (smoothMotion) {
-        const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-        const physicalScale = finalScale * dpr;
-        const rounded = Math.round(physicalScale);
-        nextRenderScale =
-          Math.abs(physicalScale - rounded) < 0.02
-            ? Math.max(1, Math.min(4, rounded))
-            : Math.max(2, Math.min(4, rounded));
+        const isCoarseMobile = detectMobileOrTouchEnvironment();
+        nextRenderScale = computeBackingRenderScale(
+          finalScale,
+          window.devicePixelRatio || 1,
+          true,
+          isCoarseMobile,
+          this.renderScale,
+        );
       }
       const cssW = Math.max(1, Math.floor(targetW * finalScale));
       const cssH = Math.max(1, Math.floor(targetH * finalScale));
-      canvas.style.width = `${cssW}px`;
-      canvas.style.height = `${cssH}px`;
+      const cssWStr = `${cssW}px`;
+      const cssHStr = `${cssH}px`;
+      if (canvas.style.width !== cssWStr) canvas.style.width = cssWStr;
+      if (canvas.style.height !== cssHStr) canvas.style.height = cssHStr;
     }
 
     this.renderScale = nextRenderScale;
@@ -1167,7 +1220,7 @@ export class GameRenderer {
     const backingH = targetH * this.renderScale;
     if (canvas.width !== backingW) canvas.width = backingW;
     if (canvas.height !== backingH) canvas.height = backingH;
-    if (canvas.style) {
+    if (canvas.style && canvas.style.imageRendering !== 'pixelated') {
       canvas.style.imageRendering = 'pixelated';
     }
 
@@ -2368,7 +2421,10 @@ export class GameRenderer {
     inputMode: RenderInputDeviceMode = 'kbm',
     gamepadFamily: GamepadFamily = 'generic',
     suppressWorldOverlays: boolean = false,
+    phaseTimings?: RenderPhaseTimings,
   ): void {
+    const perfNow = phaseTimings && typeof performance !== 'undefined' ? () => performance.now() : null;
+    const tFlrStart = perfNow ? perfNow() : 0;
     const w = settings.widescreen ? LOGICAL_WIDTH_16_9 : LOGICAL_WIDTH_4_3;
     const h = LOGICAL_HEIGHT;
     this.logicalWidth = w;
@@ -2419,6 +2475,7 @@ export class GameRenderer {
     }
     if (wallMaskNeedsRebuild) {
       this.wallRenderMask = buildWallRenderMask(map);
+      this.wallBaseDirty = true;
     }
 
     const view = this.camera.getViewOrigin();
@@ -2427,8 +2484,21 @@ export class GameRenderer {
     const viewTop = this.snapCoord(view.top, worldSnap, activeScale);
     const isSteam = this.bundle.sourceMode === 'steam';
 
-    // Continuous solid biome wall-top roof background clear (1-texel overscan prevents fractional right/bottom edge slivers)
-    fillBiomeRoofRect(ctx, state.biome, viewLeft, viewTop, w + 2, h + 2, -1, -1, isSteam);
+    const floorCanvas = this.floorBuffer.getCanvas();
+    const floorScale = floorCanvas ? this.floorBuffer.getPixelScale() : 1;
+    const logicalFloorW = floorCanvas ? Math.floor(floorCanvas.width / floorScale) : 0;
+    const logicalFloorH = floorCanvas ? Math.floor(floorCanvas.height / floorScale) : 0;
+    const floorCoversViewport =
+      floorCanvas !== null &&
+      viewLeft >= 0 &&
+      viewTop >= 0 &&
+      Math.ceil(viewLeft + w) + 1 <= logicalFloorW &&
+      Math.ceil(viewTop + h) + 1 <= logicalFloorH;
+
+    // Continuous solid biome wall-top roof background clear (skipped when opaque FloorBuffer covers 100% of viewport)
+    if (!floorCoversViewport) {
+      fillBiomeRoofRect(ctx, state.biome, viewLeft, viewTop, w + 2, h + 2, -1, -1, isSteam);
+    }
 
     // Teleport-safe interpolated player coords (handles portal_transition pull smoothly too)
     const playerPos = this.getInterpolatedPlayerPos(state, alpha);
@@ -2458,11 +2528,7 @@ export class GameRenderer {
     // ------------------------------------------------------------------------
     // LAYER 1: Persistent 1x Native FloorBuffer (exact integer backing-pixel offset -> zero seams)
     // ------------------------------------------------------------------------
-    const floorCanvas = this.floorBuffer.getCanvas();
     if (floorCanvas) {
-      const floorScale = this.floorBuffer.getPixelScale();
-      const logicalFloorW = Math.floor(floorCanvas.width / floorScale);
-      const logicalFloorH = Math.floor(floorCanvas.height / floorScale);
       const srcX = Math.max(0, Math.floor(viewLeft));
       const srcY = Math.max(0, Math.floor(viewTop));
       const srcRight = Math.min(logicalFloorW, Math.ceil(viewLeft + w) + 1);
@@ -2496,6 +2562,10 @@ export class GameRenderer {
     this.renderThroneHallCarpet(ctx, state, true);
     this.renderVenuzCarpet(ctx, state, true);
     const wallRange = this.renderWallBases(ctx, map, viewLeft, viewTop, w, h, pal, areaDef);
+    const tEntStart = perfNow ? perfNow() : 0;
+    if (phaseTimings && perfNow) {
+      phaseTimings.flrMs = tEntStart - tFlrStart;
+    }
 
     // ------------------------------------------------------------------------
     // LAYER 3: Floor Hazards (Revive Areas, Trap Scorch), Settled Live Corpses, Throne Telegraph, Snares, Shadows, Pickups, Portal
@@ -2679,6 +2749,10 @@ export class GameRenderer {
     }
 
     ctx.restore();
+    const tLgtStart = perfNow ? perfNow() : 0;
+    if (phaseTimings && perfNow) {
+      phaseTimings.entMs = tLgtStart - tEntStart;
+    }
 
     // ------------------------------------------------------------------------
     // LAYER 6: Darkness & Dynamic Glow Lighting Pass + Biome Ambient + Screen FX
@@ -2718,6 +2792,9 @@ export class GameRenderer {
     );
     this.renderBiomeAmbientParticles(ctx, state.map, viewLeft, viewTop, w, h);
     this.renderScreenEffects(ctx, state, w, h);
+    if (phaseTimings && perfNow) {
+      phaseTimings.lgtMs = perfNow() - tLgtStart;
+    }
 
     // ------------------------------------------------------------------------
     // LAYER 7: Crosshair (sprCrosshair for KBM/Gamepad, subtle translucent aim reticle for Touch)
@@ -2794,6 +2871,76 @@ export class GameRenderer {
     const wallTopSpr = areaDef?.wallTopSprite ?? `sprWall${num}Top`;
     const wallBotSpr = areaDef?.wallBotSprite ?? `sprWall${num}Bot`;
     const wallOutSpr = areaDef?.wallOutSprite ?? `sprWall${num}Out`;
+
+    // Persistent 1x offscreen cache for static Layer 2 walls (rebuilt only on map change / wall break / bundle swap)
+    const pad = this.wallBasePad;
+    const targetW = map.width * ts + pad * 2;
+    const targetH = map.height * ts + pad * 2;
+    if (
+      !this.wallBaseCanvas ||
+      this.wallBaseCanvas.width !== targetW ||
+      this.wallBaseCanvas.height !== targetH
+    ) {
+      this.wallBaseCanvas = createWallLayerCanvas(targetW, targetH);
+      this.wallBaseCtx = this.wallBaseCanvas ? this.wallBaseCanvas.getContext('2d') : null;
+      this.wallBaseDirty = true;
+    }
+
+    if (this.wallBaseCanvas && this.wallBaseCtx) {
+      if (this.wallBaseDirty) {
+        const wctx = this.wallBaseCtx;
+        if (typeof wctx.setTransform === 'function') {
+          wctx.setTransform(1, 0, 0, 1, 0, 0);
+        }
+        wctx.imageSmoothingEnabled = false;
+        wctx.clearRect(0, 0, targetW, targetH);
+        wctx.save();
+        wctx.translate(pad, pad);
+        this.renderWallBasesDirect(
+          wctx,
+          map,
+          0,
+          0,
+          map.width - 1,
+          map.height - 1,
+          wallTopSpr,
+          wallBotSpr,
+          wallOutSpr,
+          pal,
+        );
+        wctx.restore();
+        this.wallBaseDirty = false;
+      }
+
+      const srcX = Math.max(0, Math.floor(viewLeft) - 1 + pad);
+      const srcY = Math.max(0, Math.floor(viewTop) - 1 + pad);
+      const srcRight = Math.min(targetW, Math.ceil(viewLeft + viewW) + 2 + pad);
+      const srcBot = Math.min(targetH, Math.ceil(viewTop + viewH) + 2 + pad);
+      const srcW = srcRight - srcX;
+      const srcH = srcBot - srcY;
+      if (srcW > 0 && srcH > 0) {
+        ctx.drawImage(this.wallBaseCanvas, srcX, srcY, srcW, srcH, srcX - pad, srcY - pad, srcW, srcH);
+      }
+      return { minTx, maxTx, minTy, maxTy, wallTopSpr, wallBotSpr };
+    }
+
+    this.renderWallBasesDirect(ctx, map, minTx, minTy, maxTx, maxTy, wallTopSpr, wallBotSpr, wallOutSpr, pal);
+    return { minTx, maxTx, minTy, maxTy, wallTopSpr, wallBotSpr };
+  }
+
+  private renderWallBasesDirect(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    map: WorldMap,
+    minTx: number,
+    minTy: number,
+    maxTx: number,
+    maxTy: number,
+    wallTopSpr: string,
+    wallBotSpr: string,
+    wallOutSpr: string,
+    pal: { wallTop: string; wallBot: string; wallEdge: string; voidBg: string },
+  ): void {
+    const ts = map.tileSize || TILE_SIZE;
     const wMask = this.wallRenderMask;
 
     // Pass 2a: Grounded 5px south drop shadow cast onto walkable floor below south wall faces
@@ -2898,8 +3045,6 @@ export class GameRenderer {
     for (let ty = minTy; ty <= maxTy; ty++) {
       this.renderWallRow(ctx, map, ty, minTx, maxTx, wallTopSpr, wallBotSpr, pal, 'base');
     }
-
-    return { minTx, maxTx, minTy, maxTy, wallTopSpr, wallBotSpr };
   }
 
   /**

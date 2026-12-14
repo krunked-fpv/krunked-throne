@@ -499,7 +499,7 @@ export class FloorBuffer {
     if (!this.canvas || this.canvas.width !== pixelW || this.canvas.height !== pixelH) {
       this.canvas = createOffscreenCanvas(pixelW, pixelH);
       this.ctx = this.canvas
-        ? (this.canvas.getContext('2d') as FloorCtx | null)
+        ? (this.canvas.getContext('2d', { alpha: false }) as FloorCtx | null)
         : null;
     }
 

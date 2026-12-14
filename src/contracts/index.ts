@@ -1443,9 +1443,43 @@ export interface RenderMotionSample {
   projectiles: Array<{ id: number; x: number; y: number }>;
 }
 
+export interface RenderPhaseTimings {
+  flrMs: number;
+  entMs: number;
+  lgtMs: number;
+}
+
+export interface PerfSnapshot {
+  enabled: boolean;
+  fps: number;
+  simHz: number;
+  rafAvgMs: number;
+  rafP95Ms: number;
+  workAvgMs: number;
+  workP95Ms: number;
+  simAvgMs: number;
+  flrAvgMs: number;
+  entAvgMs: number;
+  lgtAvgMs: number;
+  hudAvgMs: number;
+  backingW: number;
+  backingH: number;
+  renderScale: number;
+  dpr: number;
+  resizes: number;
+  resizesPerSec: number;
+  atlasW: number;
+  atlasH: number;
+  floorW: number;
+  floorH: number;
+}
+
 export interface DebugBridge {
   getTelemetry(): PlaytestTelemetry;
   getRenderSample?(): RenderMotionSample | null;
+  getPerfSnapshot?(): PerfSnapshot;
+  isPerfOverlayEnabled?(): boolean;
+  setPerfOverlayEnabled?(enabled: boolean): void;
   getStateHash(): string;
   getScreen(): GameScreen;
   getLoadedAssets(): { mode: 'steam' | 'fallback'; sprites: number; sounds: number; fonts: number };

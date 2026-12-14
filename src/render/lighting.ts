@@ -138,6 +138,24 @@ export class LightingPass {
     return this.ctx;
   }
 
+  private drawPixelDiscCached(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+    color: string,
+  ): void {
+    const r = Math.max(1, Math.round(radius));
+    const stamp = r <= 180 ? this.glowCache.getExactDiscStamp(color, r) : null;
+    if (stamp) {
+      const size = r * 2 + 1;
+      ctx.drawImage(stamp, 0, 0, size, size, Math.round(cx) - r, Math.round(cy) - r, size, size);
+      return;
+    }
+    ctx.fillStyle = color;
+    fillPixelDisc(ctx, cx, cy, r);
+  }
+
   /**
    * Collects active world-space lights from SimState (exported for inspection/testing).
    */
@@ -148,23 +166,36 @@ export class LightingPass {
     interpAlpha: number = 1,
     extraLights?: readonly DynamicLight[],
   ): DynamicLight[] {
+    return this.collectLightsInternal(state, playerX, playerY, interpAlpha, extraLights, false);
+  }
+
+  private collectLightsInternal(
+    state: SimState,
+    playerX: number,
+    playerY: number,
+    interpAlpha: number = 1,
+    extraLights?: readonly DynamicLight[],
+    glowOnly: boolean = false,
+  ): DynamicLight[] {
     const lights: DynamicLight[] = [];
     const alpha = Math.max(0, Math.min(1, interpAlpha));
 
-    // 1. Player 2-tier visibility circles:
-    //    Outer visibility: 108 (Eyes: 144, Horror: 118, dead: 58)
-    //    Inner full-bright: 38 (Eyes: 54, Horror: 42, dead: 20)
-    const isEyes = state.player.mutant === 'eyes';
-    const isHorror = state.player.mutant === 'horror';
-    const playerOuter = state.player.alive ? (isEyes ? 144 : isHorror ? 118 : 108) : 58;
-    const playerInner = state.player.alive ? (isEyes ? 54 : isHorror ? 42 : 38) : 20;
-    lights.push({
-      x: playerX,
-      y: playerY,
-      radius: playerOuter,
-      innerRadius: playerInner,
-      intensity: 1,
-    });
+    if (!glowOnly) {
+      // 1. Player 2-tier visibility circles:
+      //    Outer visibility: 108 (Eyes: 144, Horror: 118, dead: 58)
+      //    Inner full-bright: 38 (Eyes: 54, Horror: 42, dead: 20)
+      const isEyes = state.player.mutant === 'eyes';
+      const isHorror = state.player.mutant === 'horror';
+      const playerOuter = state.player.alive ? (isEyes ? 144 : isHorror ? 118 : 108) : 58;
+      const playerInner = state.player.alive ? (isEyes ? 54 : isHorror ? 42 : 38) : 20;
+      lights.push({
+        x: playerX,
+        y: playerY,
+        radius: playerOuter,
+        innerRadius: playerInner,
+        intensity: 1,
+      });
+    }
 
     // 2. Glowing projectiles (lasers, plasma, flames, lightning, rad beam, boss orbs, rockets)
     for (let i = 0; i < state.projectiles.length; i++) {
@@ -540,36 +571,38 @@ export class LightingPass {
       }
     }
 
-    // 4. Rad & Cursed pickups (subtle tight glints — never flood the screen)
-    for (let i = 0; i < state.pickups.length; i++) {
-      const pk = state.pickups[i]!;
-      if (pk.kind === 'rad' || pk.kind === 'big_rad') {
-        const pkPos = lerpPos(pk.prevX ?? pk.x, pk.prevY ?? pk.y, pk.x, pk.y, alpha, 56);
-        lights.push({
-          x: pkPos.x,
-          y: pkPos.y,
-          radius: pk.kind === 'big_rad' ? 22 : 14,
-          innerRadius: pk.kind === 'big_rad' ? 10 : 0,
-          intensity: 1,
-        });
-      } else if (pk.kind === 'cursed_ammo') {
-        const pkPos = lerpPos(pk.prevX ?? pk.x, pk.prevY ?? pk.y, pk.x, pk.y, alpha, 56);
-        lights.push({
-          x: pkPos.x,
-          y: pkPos.y,
-          radius: 26,
-          innerRadius: 14,
-          intensity: 1,
-        });
-      } else if (pk.cursed) {
-        const pkPos = lerpPos(pk.prevX ?? pk.x, pk.prevY ?? pk.y, pk.x, pk.y, alpha, 56);
-        lights.push({
-          x: pkPos.x,
-          y: pkPos.y,
-          radius: 22,
-          innerRadius: 10,
-          intensity: 1,
-        });
+    // 4. Rad & Cursed pickups (darkness holes only — no glow punches on bright biomes)
+    if (!glowOnly) {
+      for (let i = 0; i < state.pickups.length; i++) {
+        const pk = state.pickups[i]!;
+        if (pk.kind === 'rad' || pk.kind === 'big_rad') {
+          const pkPos = lerpPos(pk.prevX ?? pk.x, pk.prevY ?? pk.y, pk.x, pk.y, alpha, 56);
+          lights.push({
+            x: pkPos.x,
+            y: pkPos.y,
+            radius: pk.kind === 'big_rad' ? 22 : 14,
+            innerRadius: pk.kind === 'big_rad' ? 10 : 0,
+            intensity: 1,
+          });
+        } else if (pk.kind === 'cursed_ammo') {
+          const pkPos = lerpPos(pk.prevX ?? pk.x, pk.prevY ?? pk.y, pk.x, pk.y, alpha, 56);
+          lights.push({
+            x: pkPos.x,
+            y: pkPos.y,
+            radius: 26,
+            innerRadius: 14,
+            intensity: 1,
+          });
+        } else if (pk.cursed) {
+          const pkPos = lerpPos(pk.prevX ?? pk.x, pk.prevY ?? pk.y, pk.x, pk.y, alpha, 56);
+          lights.push({
+            x: pkPos.x,
+            y: pkPos.y,
+            radius: 22,
+            innerRadius: 10,
+            intensity: 1,
+          });
+        }
       }
     }
 
@@ -810,6 +843,25 @@ export class LightingPass {
     isHardDark: boolean,
   ): void {
     if (lights.length === 0 || alphaScale <= 0) return;
+
+    // Fast pre-scan: avoid save()/restore() and globalCompositeOperation='lighter' switch when 0 glows are visible
+    let hasVisibleGlow = false;
+    for (let i = 0; i < lights.length; i++) {
+      const l = lights[i]!;
+      if (!l.glowColor || !l.glowRadius || !l.glowAlpha) continue;
+      const gr = Math.round(l.glowRadius);
+      if (gr < 3) continue;
+      const scrX = Math.round(l.x - viewLeft);
+      const scrY = Math.round(l.y - viewTop);
+      if (scrX + gr < 0 || scrX - gr > w || scrY + gr < 0 || scrY - gr > h) continue;
+      const biomeGain = isHardDark ? 1.0 : l.glowShape === 'oval' ? 1.0 : 0.72;
+      if (Math.min(0.24, l.glowAlpha * alphaScale * biomeGain) >= 0.025) {
+        hasVisibleGlow = true;
+        break;
+      }
+    }
+    if (!hasVisibleGlow) return;
+
     let drawn = 0;
     const drawOne = (l: DynamicLight): void => {
       if (drawn >= MAX_GLOW_PUNCHES_PER_FRAME) return;
@@ -827,29 +879,30 @@ export class LightingPass {
 
       const isOval = l.glowShape === 'oval';
       const innerR = Math.max(2, Math.round(gr * 0.58));
-      mainCtx.fillStyle = l.glowColor;
       mainCtx.globalAlpha = baseAlpha * 0.46;
       if (isOval) {
+        mainCtx.fillStyle = l.glowColor;
         fillPixelOval(mainCtx, scrX, scrY, gr, Math.max(2, Math.round(gr * 0.68)));
       } else {
-        fillPixelDisc(mainCtx, scrX, scrY, gr);
+        this.drawPixelDiscCached(mainCtx, scrX, scrY, gr, l.glowColor);
       }
 
       mainCtx.globalAlpha = baseAlpha * 0.68;
       if (isOval) {
+        mainCtx.fillStyle = l.glowColor;
         fillPixelOval(mainCtx, scrX, scrY, innerR, Math.max(2, Math.round(innerR * 0.68)));
       } else {
-        fillPixelDisc(mainCtx, scrX, scrY, innerR);
+        this.drawPixelDiscCached(mainCtx, scrX, scrY, innerR, l.glowColor);
       }
 
       if (l.glowCoreColor && gr >= 8) {
         const coreR = Math.max(2, Math.round(gr * 0.3));
-        mainCtx.fillStyle = l.glowCoreColor;
         mainCtx.globalAlpha = Math.min(0.24, baseAlpha * 0.78);
         if (isOval) {
+          mainCtx.fillStyle = l.glowCoreColor;
           fillPixelOval(mainCtx, scrX, scrY, coreR, Math.max(2, Math.round(coreR * 0.65)));
         } else {
-          fillPixelDisc(mainCtx, scrX, scrY, coreR);
+          this.drawPixelDiscCached(mainCtx, scrX, scrY, coreR, l.glowCoreColor);
         }
       }
       drawn += 1;
@@ -908,7 +961,14 @@ export class LightingPass {
       state.enemies.length > 0;
     if (!isHardDark && !hasPotentialGlow) return;
 
-    const lights = this.collectLights(state, playerX, playerY, interpAlpha, extraLights);
+    const lights = this.collectLightsInternal(
+      state,
+      playerX,
+      playerY,
+      interpAlpha,
+      extraLights,
+      !isHardDark,
+    );
     this.renderGlowPunches(mainCtx, lights, view.left, view.top, w, h, isSteam ? 0.65 : 1, isHardDark);
 
     if (isCampfire && !isHardDark) {
@@ -968,7 +1028,7 @@ export class LightingPass {
       const scrX = Math.round(l.x - anchorX);
       const scrY = Math.round(l.y - anchorY);
       if (scrX + r < 0 || scrX - r > surfW || scrY + r < 0 || scrY - r > surfH) continue;
-      fillPixelDisc(lctx, scrX, scrY, r);
+      this.drawPixelDiscCached(lctx, scrX, scrY, r, '#000000');
     }
     mainCtx.drawImage(this.canvas, 0, 0, surfW, surfH, blitX, blitY, surfW, surfH);
 
@@ -991,7 +1051,7 @@ export class LightingPass {
       const scrX = Math.round(l.x - anchorX);
       const scrY = Math.round(l.y - anchorY);
       if (scrX + r < 0 || scrX - r > surfW || scrY + r < 0 || scrY - r > surfH) continue;
-      fillPixelDisc(lctx, scrX, scrY, r);
+      this.drawPixelDiscCached(lctx, scrX, scrY, r, '#000000');
     }
     lctx.globalCompositeOperation = 'source-over';
     lctx.restore();

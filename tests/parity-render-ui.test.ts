@@ -323,9 +323,13 @@ describe('parity-render-ui: Ultra & Ammo Icon Frame Resolvers + Fallback Atlas P
     expect(computeAmmoIconFrame(10, 55, 1, 0)).toBe(0);
   });
 
-  it('builds single-page fallback atlas with 36x24 sprNothingBeam, 8-frame ammo icons, 9 crosshairs & sprPillar', () => {
+  it('builds compact <=2048x2048 fallback atlas pages with 36x24 sprNothingBeam, 8-frame ammo icons, 9 crosshairs & sprPillar', () => {
     const manifest = createFallbackManifest();
-    expect(manifest.textures).toHaveLength(1);
+    expect(manifest.textures.length).toBeGreaterThanOrEqual(1);
+    for (const tex of manifest.textures) {
+      expect(tex.width).toBeLessThanOrEqual(2048);
+      expect(tex.height).toBeLessThanOrEqual(2048);
+    }
 
     // P0 #13/#19: sprNothingBeam is a 36x24 vertical beam segment (NOT 96x88 Throne body!)
     const beam = manifest.sprites.sprNothingBeam!;
@@ -350,10 +354,13 @@ describe('parity-render-ui: Ultra & Ammo Icon Frame Resolvers + Fallback Atlas P
     expect(manifest.sprites.sprGameOverThrone).toBeDefined();
     expect(manifest.sprites.sprMapDot).toBeDefined();
 
-    // Every frame remains strictly on atlas texture page 0
+    // Every frame maps to a valid compact <=2048x2048 atlas texture page within page bounds
     for (const spr of Object.values(manifest.sprites)) {
       for (const f of spr.frames) {
-        expect(f.textureId).toBe(0);
+        const page = manifest.textures[f.textureId];
+        expect(page, `${spr.name} textureId=${f.textureId}`).toBeDefined();
+        expect(f.srcX + f.srcW).toBeLessThanOrEqual(page!.width);
+        expect(f.srcY + f.srcH).toBeLessThanOrEqual(page!.height);
       }
     }
   });
@@ -1124,9 +1131,13 @@ function makeTestSpriteDef(
 
   it('restores the 9a554e6 Hi-Bit KRUNKED THRONE logo and wasteland Title screen in both Built-In and Steam modes', () => {
     const manifest = createFallbackManifest();
-    expect(manifest.textures).toHaveLength(1);
+    expect(manifest.textures.length).toBeGreaterThanOrEqual(1);
+    for (const tex of manifest.textures) {
+      expect(tex.width).toBeLessThanOrEqual(2048);
+      expect(tex.height).toBeLessThanOrEqual(2048);
+    }
 
-    // Restored 2x Hi-Bit KRUNKED THRONE logo + glow & aliases on page 0
+    // Restored 2x Hi-Bit KRUNKED THRONE logo + glow & aliases on compact <=2048x2048 fallback atlas
     const sprLogo = manifest.sprites.sprLogo!;
     const sprLogoGlow = manifest.sprites.sprLogoGlow!;
     expect(sprLogo.width).toBe(258);
@@ -1134,7 +1145,7 @@ function makeTestSpriteDef(
     expect(sprLogo.frames).toHaveLength(8);
     expect(sprLogo.frames[7]!.srcW).toBe(516);
     expect(sprLogo.frames[7]!.srcH).toBe(192);
-    expect(sprLogo.frames[7]!.textureId).toBe(0);
+    expect(manifest.textures[sprLogo.frames[7]!.textureId]).toBeDefined();
     expect(sprLogoGlow.width).toBe(261);
     expect(sprLogoGlow.height).toBe(93);
     expect(sprLogoGlow.frames[0]!.srcW).toBe(522);

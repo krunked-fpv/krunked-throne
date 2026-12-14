@@ -667,8 +667,9 @@ export class SynthMusicSequencer {
   private disposed = false;
   private suspended = false;
 
-  // Persistent tape & space master chain (shared across seamless track crossfades)
+  // Persistent tape & space master chain (shared across seamless track crossfades, torn down when idle)
   private masterChain: AnalogMasterChain | null = null;
+  private musicSessionGen = 0;
 
   // Music state
   private currentMusicKey: string | null = null;
@@ -702,6 +703,26 @@ export class SynthMusicSequencer {
     if (!this.ctx || !this.musicDest || this.ctx.state === 'closed') return null;
     this.masterChain = buildAnalogMasterChain(this.ctx, this.musicDest);
     return this.masterChain;
+  }
+
+  private teardownMasterChain(): void {
+    const chain = this.masterChain;
+    if (!chain) return;
+    this.masterChain = null;
+    for (const node of chain.allNodes) {
+      if (typeof (node as OscillatorNode).stop === 'function') {
+        try {
+          (node as OscillatorNode).stop();
+        } catch {
+          // ignore
+        }
+      }
+      disconnectSafely(node);
+    }
+  }
+
+  public hasActiveMasterChain(): boolean {
+    return this.masterChain !== null;
   }
 
   private scheduleCleanup(fn: () => void, delayMs: number): void {
@@ -762,6 +783,7 @@ export class SynthMusicSequencer {
     }
 
     this.stopMusic(Math.min(0.35, Math.max(0.06, fadeSec)));
+    this.musicSessionGen += 1;
 
     this.currentMusicKey = trackKey;
     this.currentThemeId = themeId;
@@ -820,9 +842,14 @@ export class SynthMusicSequencer {
   }
 
   /**
-   * Stops procedural music playback with a smooth click-free fade-out.
+   * Stops procedural music playback with a smooth click-free fade-out and releases
+   * the heavy WebAudio master DSP chain (ConvolverNode, LFOs, delays, compressor, shaper)
+   * once idle so AMBIENCE / OFF / .ogg playback pays zero background DSP cost.
    */
   public stopMusic(fadeSec: number = 0.28): void {
+    this.musicSessionGen += 1;
+    const stopGen = this.musicSessionGen;
+
     if (this.musicTimer !== null) {
       clearInterval(this.musicTimer);
       this.musicTimer = null;
@@ -833,8 +860,21 @@ export class SynthMusicSequencer {
     this.currentMusicKey = null;
     this.currentThemeId = null;
 
-    if (!oldGroup || !this.ctx) return;
-    fadeOutTrackGroup(this.ctx, oldGroup, fadeSec, (fn, ms) => this.scheduleCleanup(fn, ms));
+    if (oldGroup && this.ctx) {
+      fadeOutTrackGroup(this.ctx, oldGroup, fadeSec, (fn, ms) => this.scheduleCleanup(fn, ms));
+    }
+
+    if (!this.masterChain) return;
+    if (fadeSec <= 0.01 || !oldGroup || !this.ctx || this.ctx.state === 'closed') {
+      this.teardownMasterChain();
+      return;
+    }
+    const teardownDelayMs = Math.ceil((Math.max(0, fadeSec) + 0.14) * 1000);
+    this.scheduleCleanup(() => {
+      if (this.musicSessionGen === stopGen && this.musicTimer === null && this.activeTrackGroup === null) {
+        this.teardownMasterChain();
+      }
+    }, teardownDelayMs);
   }
 
   /**
@@ -1162,19 +1202,7 @@ export class SynthMusicSequencer {
     this.disposed = true;
     this.stopMusic(0);
     this.stopAmbience(0);
-    if (this.masterChain) {
-      for (const node of this.masterChain.allNodes) {
-        if (typeof (node as OscillatorNode).stop === 'function') {
-          try {
-            (node as OscillatorNode).stop();
-          } catch {
-            // ignore
-          }
-        }
-        disconnectSafely(node);
-      }
-      this.masterChain = null;
-    }
+    this.teardownMasterChain();
     for (const id of this.pendingTimeouts) {
       clearTimeout(id);
     }

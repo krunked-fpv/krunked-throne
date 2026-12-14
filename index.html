@@ -88,6 +88,15 @@
       #game-canvas.hide-cursor {
         cursor: none;
       }
+
+      @media (pointer: coarse) and (hover: none) {
+        #app {
+          background: #08060c;
+        }
+        #game-canvas {
+          box-shadow: none;
+        }
+      }
     </style>
   </head>
   <body>

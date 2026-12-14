@@ -10,6 +10,7 @@ export {
   BUILTIN_MUSIC_SLOTS,
   BUILTIN_MUSIC_SLOT_KEYS,
   applyBuiltinMusicManifest,
+  freezeFallbackTextures,
   hasManifestMusicTracks,
   loadAssets,
   loadManifestNode,

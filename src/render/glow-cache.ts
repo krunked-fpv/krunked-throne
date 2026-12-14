@@ -117,6 +117,38 @@ export class GlowStampCache {
   }
 
   /**
+   * Returns an exact-radius `(2r+1)x(2r+1)` pixel-hard disc stamp so circular glow punches
+   * and darkness mask holes blit in 1 `drawImage` instead of `2r+1` scanline `fillRect`s.
+   */
+  getExactDiscStamp(color: string, radius: number): GlowCanvas | null {
+    const r = Math.max(1, Math.min(180, Math.round(radius)));
+    const key = `exact|${color}|${r}`;
+    const existing = this.stamps.get(key);
+    if (existing) return existing;
+
+    const size = r * 2 + 1;
+    const canvas = createGlowSurface(size, size);
+    if (!canvas) return null;
+
+    const ctx = canvas.getContext('2d') as GlowCtx | null;
+    if (!ctx) return null;
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = color;
+    fillPixelDisc(ctx, r, r, r);
+
+    if (this.stamps.size >= this.maxEntries) {
+      const oldest = this.stamps.keys().next().value;
+      if (oldest !== undefined) {
+        this.stamps.delete(oldest);
+      }
+    }
+    this.stamps.set(key, canvas);
+    return canvas;
+  }
+
+  /**
    * Returns a single reusable 128x128 hard-edged opaque pixel-stepped disc stamp
    * for crisp `destination-out` darkness carving (zero soft gradient falloff).
    */
