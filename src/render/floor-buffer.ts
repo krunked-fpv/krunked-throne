@@ -153,6 +153,45 @@ export function fillBiomeRoofRect(
     for (let dy = firstHy; dy < ih; dy += 16) {
       ctx.fillRect(ix, iy + dy, iw, 1);
     }
+  } else if (biome === 'jungle' && !isSteam) {
+    // Seamless world-aligned lush leafy canopy across the entire Jungle roof mass (zero flat-green seam!)
+    const wx0 = Math.round(worldX);
+    const wy0 = Math.round(worldY);
+    const cellW = 12;
+    const cellH = 10;
+    const gx0 = Math.floor(wx0 / cellW) - 1;
+    const gx1 = Math.floor((wx0 + iw - 1) / cellW) + 1;
+    const gy0 = Math.floor(wy0 / cellH) - 1;
+    const gy1 = Math.floor((wy0 + ih - 1) / cellH) + 1;
+    const clipRect = (rx: number, ry: number, rw: number, rh: number): void => {
+      const x1 = Math.max(wx0, rx);
+      const y1 = Math.max(wy0, ry);
+      const x2 = Math.min(wx0 + iw, rx + rw);
+      const y2 = Math.min(wy0 + ih, ry + rh);
+      if (x2 > x1 && y2 > y1) {
+        ctx.fillRect(ix + (x1 - wx0), iy + (y1 - wy0), x2 - x1, y2 - y1);
+      }
+    };
+
+    for (let gy = gy0; gy <= gy1; gy++) {
+      const rowShift = (gy & 1) === 0 ? 0 : 6;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const hVal = tileHash(gx, gy, 105);
+        const cx = gx * cellW + rowShift + ((hVal & 3) - 1);
+        const cy = gy * cellH + (((hVal >>> 2) & 3) - 1);
+        ctx.fillStyle = '#295718';
+        clipRect(cx - 2, cy + 2, 5, 2);
+        clipRect(cx + 2, cy + 1, 2, 1);
+        ctx.fillStyle = '#407d27';
+        clipRect(cx - 2, cy, 5, 2);
+        ctx.fillStyle = '#4e8f2f';
+        clipRect(cx - 1, cy - 1, 3, 2);
+        if ((hVal & 3) === 0) {
+          ctx.fillStyle = '#5fa436';
+          clipRect(cx, cy - 1, 2, 1);
+        }
+      }
+    }
   } else if (!isSteam) {
     // Low-contrast, world-aligned stratified stone/concrete/frost texture so Built-In roof masses
     // read rich and grounded (zero flat untextured grey/muddy voids) while staying calmer than floors.
@@ -164,8 +203,8 @@ export function fillBiomeRoofRect(
       const cellH = strata.bandH;
       const gx0 = Math.floor(wx0 / cellW) - 1;
       const gx1 = Math.floor((wx0 + iw - 1) / cellW) + 1;
-      const gy0 = Math.floor(wy0 / cellH);
-      const gy1 = Math.floor((wy0 + ih - 1) / cellH);
+      const gy0 = Math.floor(wy0 / cellH) - 1;
+      const gy1 = Math.floor((wy0 + ih - 1) / cellH) + 1;
       const clipRect = (rx: number, ry: number, rw: number, rh: number): void => {
         const x1 = Math.max(wx0, rx);
         const y1 = Math.max(wy0, ry);

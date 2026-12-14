@@ -2557,10 +2557,16 @@ export class GameRenderer {
     ctx.translate(-viewLeft, -viewTop);
 
     // ------------------------------------------------------------------------
-    // LAYER 2: 7-3 Throne Carpet & Y.V.'s Crib/Mansion Rug (clipped BEFORE walls!) + Wall Base AO & Outer Outlines
+    // LAYER 2: 7-3 Throne Carpet & Y.V.'s Crib/Mansion Rug + Settled Live Corpses (clipped BEFORE walls!) + Wall Base AO & Outer Outlines
     // ------------------------------------------------------------------------
     this.renderThroneHallCarpet(ctx, state, true);
     this.renderVenuzCarpet(ctx, state, true);
+    for (let i = 0; i < state.corpses.length; i++) {
+      const corpse = state.corpses[i]!;
+      if (!corpse.baked) continue;
+      if (this.isOutsideView(corpse.x, corpse.y, Math.max(32, corpse.size * 2), viewLeft, viewTop, w, h)) continue;
+      this.renderCorpse(ctx, map, corpse, worldSnap, alpha, activeScale);
+    }
     const wallRange = this.renderWallBases(ctx, map, viewLeft, viewTop, w, h, pal, areaDef);
     const tEntStart = perfNow ? perfNow() : 0;
     if (phaseTimings && perfNow) {
@@ -2568,16 +2574,10 @@ export class GameRenderer {
     }
 
     // ------------------------------------------------------------------------
-    // LAYER 3: Floor Hazards (Revive Areas, Trap Scorch), Settled Live Corpses, Throne Telegraph, Snares, Shadows, Pickups, Portal
+    // LAYER 3: Floor Hazards (Revive Areas, Trap Scorch), Throne Telegraph, Snares, Shadows, Pickups, Portal
     // ------------------------------------------------------------------------
     this.renderScorchEmbers(ctx, state, viewLeft, viewTop, w, h);
     this.renderFloorHazards(ctx, state, viewLeft, viewTop, w, h, true);
-    for (let i = 0; i < state.corpses.length; i++) {
-      const corpse = state.corpses[i]!;
-      if (!corpse.baked) continue;
-      if (this.isOutsideView(corpse.x, corpse.y, 32, viewLeft, viewTop, w, h)) continue;
-      this.renderCorpse(ctx, corpse, worldSnap, alpha, activeScale);
-    }
     this.renderThroneBeamTelegraph(ctx, state, alpha);
     this.renderSnareTraps(ctx, state, viewLeft, viewTop, w, h, worldSnap, alpha);
     this.renderPortalStrikeAim(ctx, state, worldSnap);
@@ -2609,10 +2609,10 @@ export class GameRenderer {
       const corpse = state.corpses[i]!;
       if (corpse.baked) continue;
       const cPos = lerpPosSafe(corpse.prevX ?? corpse.x, corpse.prevY ?? corpse.y, corpse.x, corpse.y, alpha, 56);
-      if (this.isOutsideView(cPos.x, cPos.y, 32, viewLeft, viewTop, w, h)) continue;
+      if (this.isOutsideView(cPos.x, cPos.y, Math.max(32, corpse.size * 2), viewLeft, viewTop, w, h)) continue;
       drawList.push({
         sortY: cPos.y - 2,
-        draw: () => this.renderCorpse(ctx, corpse, worldSnap, alpha, activeScale),
+        draw: () => this.renderCorpse(ctx, map, corpse, worldSnap, alpha, activeScale),
       });
     }
 
@@ -2777,6 +2777,7 @@ export class GameRenderer {
         priority: true,
       });
     }
+    this.renderBiomeAmbientParticles(ctx, state.map, viewLeft, viewTop, w, h);
     this.renderBiomeAtmosphereGrade(ctx, state.biome, w, h, isSteam);
     this.lighting.render(
       ctx,
@@ -2792,7 +2793,6 @@ export class GameRenderer {
       },
       isSteam,
     );
-    this.renderBiomeAmbientParticles(ctx, state.map, viewLeft, viewTop, w, h);
     this.renderScreenEffects(ctx, state, w, h);
     if (phaseTimings && perfNow) {
       phaseTimings.lgtMs = perfNow() - tLgtStart;
@@ -4123,6 +4123,7 @@ export class GameRenderer {
 
   private renderCorpse(
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    map: WorldMap,
     corpse: CorpseEntity,
     pixelSnap: boolean,
     alpha: number = 1,
@@ -4131,17 +4132,48 @@ export class GameRenderer {
     const rawPos = lerpPosSafe(corpse.prevX ?? corpse.x, corpse.prevY ?? corpse.y, corpse.x, corpse.y, alpha, 56);
     const cx = this.snapCoord(rawPos.x, pixelSnap, activeScale);
     const cy = this.snapCoord(rawPos.y, pixelSnap, activeScale);
-    const drew = this.sprites.draw(ctx, corpse.sprite, cx, cy, {
-      frame: corpse.frame,
-      flipX: corpse.facing === -1,
-      pixelSnap,
-    });
-    if (!drew) {
-      ctx.fillStyle = '#241418';
-      ctx.fillRect(cx - 6, cy - 3, 12, 6);
-      ctx.fillStyle = '#8f292e';
-      ctx.fillRect(cx - 5, cy - 2, 10, 4);
+    const ts = map.tileSize || TILE_SIZE;
+    const sprDef = this.sprites.getSprite(corpse.sprite);
+    const halfLeft = sprDef
+      ? corpse.facing === -1
+        ? sprDef.width - sprDef.originX
+        : sprDef.originX
+      : 16;
+    const halfRight = sprDef
+      ? corpse.facing === -1
+        ? sprDef.originX
+        : sprDef.width - sprDef.originX
+      : 16;
+    const halfTop = sprDef ? sprDef.originY : 16;
+    const halfBot = sprDef ? sprDef.height - sprDef.originY : 16;
+
+    ctx.save();
+    if (
+      clipCtxToWalkableTiles(
+        ctx,
+        map.tiles,
+        map.width,
+        map.height,
+        ts,
+        cx - halfLeft,
+        cy - halfTop,
+        cx + halfRight,
+        cy + halfBot,
+      )
+    ) {
+      const drew = this.sprites.draw(ctx, corpse.sprite, cx, cy, {
+        frame: corpse.frame,
+        flipX: corpse.facing === -1,
+        pixelSnap,
+      });
+      if (!drew) {
+        ctx.fillStyle = '#241418';
+        ctx.fillRect(cx - 6, cy - 3, 12, 6);
+        ctx.fillStyle = '#8f292e';
+        ctx.fillRect(cx - 5, cy - 2, 10, 4);
+      }
     }
+    ctx.restore();
   }
 
   private renderCasing(

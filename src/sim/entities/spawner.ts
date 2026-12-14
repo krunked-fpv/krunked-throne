@@ -923,13 +923,29 @@ export function spawnBossEntity(
     boss.aiTimer = 18;
     boss.attackCooldown = 36;
   } else if (bossId === 'big_dog') {
-    // Give Big Dog's scrapyard arena 2 tactical explosive barrels nearby
+    // Give Big Dog's scrapyard arena 2 tactical explosive barrels nearby (clear of walls & existing props)
+    const { halfW: bHalfW, halfH: bHalfH } = getPropVisualHalfExtents('barrel', 8);
+    const angleOffsets = [0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05];
     for (let b = 0; b < 2; b++) {
-      const ang = b * Math.PI + rng.range(-0.5, 0.5);
-      const bx = boss.x + Math.cos(ang) * 44;
-      const by = boss.y + Math.sin(ang) * 44;
-      if (!isWorldSolid(state.map, bx, by) && isSpotSafeFromSpawn(state, bx, by, 72, 90)) {
-        addProp(state, 'barrel', bx, by, 'sprBarrel', 10, 8, true);
+      const baseAng = b * Math.PI + rng.range(-0.5, 0.5);
+      for (let k = 0; k < angleOffsets.length; k++) {
+        const ang = baseAng + angleOffsets[k]!;
+        const bx = boss.x + Math.cos(ang) * 44;
+        const by = boss.y + Math.sin(ang) * 44;
+        if (
+          !isWorldSolid(state.map, bx, by) &&
+          isSpotSafeFromSpawn(state, bx, by, 72, 90) &&
+          hasPropVisualWallClearance(state.map, bx, by, bHalfW, bHalfH) &&
+          state.props.every((p) => {
+            const req = getMinPropSeparation('barrel', 8, p.kind, p.radius, 0);
+            const dx = bx - p.x;
+            const dy = by - p.y;
+            return dx * dx + dy * dy >= req * req;
+          })
+        ) {
+          addProp(state, 'barrel', bx, by, 'sprBarrel', 10, 8, true);
+          break;
+        }
       }
     }
   } else if (bossId === 'mom') {
@@ -1218,21 +1234,63 @@ function isExplosivePropKind(kind: PropKind): boolean {
   );
 }
 
+/**
+ * Computes the minimum center-to-center separation between two props `(kindA, radiusA)`
+ * and `(kindB, radiusB)` so tall/wide setpieces (especially 40x48 `proto_statue`,
+ * 28x18 `car`, 32x32 `snowman`, and `big_weapon_chest`) never visually or physically
+ * overlap neighboring props or trap the player between adjacent solid obstacles.
+ */
+export function getMinPropSeparation(
+  kindA: PropKind,
+  radiusA: number,
+  kindB: PropKind,
+  radiusB: number,
+  baseMinDist: number = 0,
+): number {
+  if (
+    kindA === 'snare_trap' ||
+    kindB === 'snare_trap' ||
+    kindA === 'necro_revive_area' ||
+    kindB === 'necro_revive_area'
+  ) {
+    return 0;
+  }
+  const rSum = Math.max(0, radiusA) + Math.max(0, radiusB);
+  let hardFloor = rSum + 8;
+  if (kindA === 'proto_statue' || kindB === 'proto_statue') {
+    hardFloor = Math.max(hardFloor, 36, rSum + 14);
+  }
+  if (
+    kindA === 'car' ||
+    kindB === 'car' ||
+    kindA === 'snowman' ||
+    kindB === 'snowman' ||
+    kindA === 'big_weapon_chest' ||
+    kindB === 'big_weapon_chest'
+  ) {
+    hardFloor = Math.max(hardFloor, rSum + 10);
+  }
+  const explosiveFloor =
+    baseMinDist > 0 && (isExplosivePropKind(kindA) || isExplosivePropKind(kindB)) ? 64 : 0;
+  return Math.max(baseMinDist, hardFloor, explosiveFloor);
+}
+
 function isPropSpotClear(
   state: SimState,
   x: number,
   y: number,
   minDist: number,
   kind?: PropKind,
+  radius: number = 9,
 ): boolean {
   if (isWorldSolid(state.map, x, y)) return false;
   const spDx = x - state.map.spawnX;
   const spDy = y - state.map.spawnY;
   if (spDx * spDx + spDy * spDy < 42 * 42) return false;
-  const selfExplosive = kind !== undefined && isExplosivePropKind(kind);
+  const selfKind: PropKind = kind ?? 'pillar';
   for (let i = 0; i < state.props.length; i++) {
     const p = state.props[i]!;
-    const req = selfExplosive || isExplosivePropKind(p.kind) ? Math.max(minDist, 64) : minDist;
+    const req = getMinPropSeparation(selfKind, radius, p.kind, p.radius, minDist);
     const dx = x - p.x;
     const dy = y - p.y;
     if (dx * dx + dy * dy < req * req) return false;
@@ -1316,16 +1374,15 @@ function findCleanPropSpot(
   const px = state.player.x;
   const py = state.player.y;
   const minDistSq = minDistFromPlayer * minDistFromPlayer;
-  const existSq = avoidExistingMinDist * avoidExistingMinDist;
   const { halfW, halfH } = getPropVisualHalfExtents(kind, radius);
 
-  const checkTooClose = (x: number, y: number): boolean => {
-    if (avoidExistingMinDist <= 0) return false;
+  const checkTooClose = (x: number, y: number, baseDist: number): boolean => {
     for (let i = 0; i < state.props.length; i++) {
       const p = state.props[i]!;
+      const req = getMinPropSeparation(kind, radius, p.kind, p.radius, baseDist);
       const pdx = x - p.x;
       const pdy = y - p.y;
-      if (pdx * pdx + pdy * pdy < existSq) return true;
+      if (pdx * pdx + pdy * pdy < req * req) return true;
     }
     return false;
   };
@@ -1340,11 +1397,11 @@ function findCleanPropSpot(
     if (dx * dx + dy * dy < minDistSq) continue;
     if (!hasPropVisualWallClearance(map, pos.x, pos.y, halfW, halfH)) continue;
     if (solidWallClearance > 0 && isCircleOverlappingSolid(map, pos.x, pos.y, solidWallClearance)) continue;
-    if (checkTooClose(pos.x, pos.y)) continue;
+    if (checkTooClose(pos.x, pos.y, avoidExistingMinDist)) continue;
     return pos;
   }
 
-  // Deterministic scan fallback: never relaxes visual wall clearance!
+  // Deterministic scan fallback: never relaxes visual wall clearance OR hard prop-to-prop non-overlap floor!
   const strictCandidates: Array<{ x: number; y: number }> = [];
   const relaxedSepCandidates: Array<{ x: number; y: number }> = [];
   for (let ty = 3; ty < map.height - 3; ty++) {
@@ -1356,9 +1413,9 @@ function findCleanPropSpot(
       if (dx * dx + dy * dy < minDistSq) continue;
       if (!hasPropVisualWallClearance(map, pos.x, pos.y, halfW, halfH)) continue;
       if (solidWallClearance > 0 && isCircleOverlappingSolid(map, pos.x, pos.y, solidWallClearance)) continue;
-      if (!checkTooClose(pos.x, pos.y)) {
+      if (!checkTooClose(pos.x, pos.y, avoidExistingMinDist)) {
         strictCandidates.push(pos);
-      } else {
+      } else if (!checkTooClose(pos.x, pos.y, 0)) {
         relaxedSepCandidates.push(pos);
       }
     }
@@ -1430,7 +1487,7 @@ function tryPlacePropNear(
     const py = anchorY + Math.sin(ang) * r;
     if (!hasPropVisualWallClearance(state.map, px, py, halfW, halfH)) continue;
     if (isCircleOverlappingSolid(state.map, px, py, wallClearance)) continue;
-    if (!isPropSpotClear(state, px, py, 20, kind)) continue;
+    if (!isPropSpotClear(state, px, py, Math.max(24, radius * 2 + 6), kind, radius)) continue;
     addProp(state, kind, px, py, sprite, hp, radius, solid);
     return true;
   }
@@ -1917,7 +1974,8 @@ function spawnBiomeProps(
     areaCode === '5-2' ||
     areaCode === '7-2'
   ) {
-    // Place Proto Statue in an open chamber near an encounter anchor (never plugging narrow corridors!)
+    // Place Proto Statue in an open chamber near an encounter anchor (never plugging narrow corridors or overlapping props!)
+    const { halfW: statueHalfW, halfH: statueHalfH } = getPropVisualHalfExtents('proto_statue', 12);
     let statuePos: { x: number; y: number } | null = null;
     if (encounterAnchors.length > 0) {
       const preferredOrder = rng.shuffle([...encounterAnchors]);
@@ -1929,8 +1987,9 @@ function spawnBiomeProps(
             const r = rng.range(56, 112);
             const cx = anchor.x + Math.cos(ang) * r;
             const cy = anchor.y + Math.sin(ang) * r;
+            if (!hasPropVisualWallClearance(map, cx, cy, statueHalfW, statueHalfH)) continue;
             if (isCircleOverlappingSolid(map, cx, cy, wallClearance)) continue;
-            if (!isPropSpotClear(state, cx, cy, 24, 'proto_statue')) continue;
+            if (!isPropSpotClear(state, cx, cy, 36, 'proto_statue', 12)) continue;
             if (Math.hypot(cx - state.player.x, cy - state.player.y) < 112) continue;
             if (state.enemies.some((e) => !e.friendly && Math.hypot(cx - e.x, cy - e.y) < 56)) continue;
             statuePos = { x: cx, y: cy };
@@ -1940,7 +1999,7 @@ function spawnBiomeProps(
         if (statuePos) break;
       }
     }
-    const pos = statuePos ?? findOpenPropSpot(state, rng, 112, 24, 28);
+    const pos = statuePos ?? findOpenPropSpot(state, rng, 112, 24, 36, 'proto_statue', 12);
     const statue = addProp(state, 'proto_statue', pos.x, pos.y, 'sprProtoStatueIdle', 120, 12, true, {
       radsStored: 0,
     });

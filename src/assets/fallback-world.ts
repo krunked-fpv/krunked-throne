@@ -123,7 +123,7 @@ const BIOME_THEMES: readonly BiomeTheme[] = [
     code: 100, pattern: 'vault',
     floorBase: '#475461', floorHi: '#546270', floorMid: '#3e4a56', floorDark: '#333e48', floorCrack: '#242d36',
     accent: '#48e078', accent2: '#d8b658',
-    wallTop: '#3d4d58', wallTopHi: '#4c5f6c', wallTopDark: '#2f3c45',
+    wallTop: '#35444f', wallTopHi: '#455764', wallTopDark: '#29353e',
     wallBot: '#2c3942', wallBotHi: '#3c4c58', wallBotDark: '#1f2930', wallOut: '#151c22',
   },
   {
@@ -138,14 +138,14 @@ const BIOME_THEMES: readonly BiomeTheme[] = [
     code: 102, pattern: 'pizza',
     floorBase: '#544a3c', floorHi: '#625747', floorMid: '#4a4134', floorDark: '#3d352a', floorCrack: '#2b251d',
     accent: '#d87e34', accent2: '#5cb844',
-    wallTop: '#384434', wallTopHi: '#465441', wallTopDark: '#2b3528',
+    wallTop: '#303b2d', wallTopHi: '#3d4b39', wallTopDark: '#242d22',
     wallBot: '#2c3628', wallBotHi: '#3a4735', wallBotDark: '#1f271c', wallOut: '#151b13',
   },
   {
     code: 103, pattern: 'mansion',
     floorBase: '#5e2838', floorHi: '#6e3244', floorMid: '#522130', floorDark: '#421926', floorCrack: '#2e101a',
     accent: '#e4be4a', accent2: '#56d468',
-    wallTop: '#8a7e6e', wallTopHi: '#9e9180', wallTopDark: '#74695b',
+    wallTop: '#726658', wallTopHi: '#857767', wallTopDark: '#5e5347',
     wallBot: '#6c6052', wallBotHi: '#827564', wallBotDark: '#52483c', wallOut: '#3a3228',
   },
   {
@@ -157,17 +157,17 @@ const BIOME_THEMES: readonly BiomeTheme[] = [
   },
   {
     code: 105, pattern: 'jungle',
-    // Warm earthy olive-brown dirt (#5e542a) + dense bumpy leafy green canopy (#438428/#5eb228/#286416)
+    // Warm earthy olive-brown dirt (#5e542a) + seamless world-aligned leafy green canopy (#387022/#4e8f2f/#295718)
     floorBase: '#5e542a', floorHi: '#6b6032', floorMid: '#534924', floorDark: '#453d1c', floorCrack: '#312b13',
     accent: '#5eb228', accent2: '#e43c4c',
-    wallTop: '#438428', wallTopHi: '#5eb228', wallTopDark: '#286416',
+    wallTop: '#387022', wallTopHi: '#4e8f2f', wallTopDark: '#295718',
     wallBot: '#286416', wallBotHi: '#3d8822', wallBotDark: '#1b480e', wallOut: '#123209',
   },
   {
     code: 106, pattern: 'hq',
     floorBase: '#3a4962', floorHi: '#455774', floorMid: '#324056', floorDark: '#283447', floorCrack: '#1d2636',
     accent: '#4698f0', accent2: '#88e4ff',
-    wallTop: '#b8c2cc', wallTopHi: '#cad4de', wallTopDark: '#9faab6',
+    wallTop: '#9aa6b4', wallTopHi: '#aeb9c6', wallTopDark: '#8491a0',
     wallBot: '#7a8898', wallBotHi: '#93a2b2', wallBotDark: '#5a6676', wallOut: '#3f4956',
   },
   {
@@ -764,13 +764,22 @@ function drawBiomeWallTop16(
   const buf = new PxCanvas(w, h);
   const seed = t.code * 59 + frame * 13;
 
-  // Leave desert/campfire/scrapyard/frozen transparent base so world-aligned stratified roof
-  // texture from `fillBiomeRoofRect` flows seamlessly through perimeter tiles with zero 16px border box!
+  // Leave roof-matched biomes transparent at the base so world-aligned roof texture from
+  // `fillBiomeRoofRect` (strata, Oasis diagonal water-sheen bands, Jungle leafy canopy) flows
+  // seamlessly through perimeter wall tiles with zero 16px border box seams!
   const transparentOverlay =
     t.pattern === 'desert' ||
     t.pattern === 'campfire' ||
     t.pattern === 'scrapyard' ||
-    t.pattern === 'frozen';
+    t.pattern === 'frozen' ||
+    t.pattern === 'oasis' ||
+    t.pattern === 'jungle' ||
+    t.pattern === 'sewers' ||
+    t.pattern === 'pizza' ||
+    t.pattern === 'mansion' ||
+    t.pattern === 'hq' ||
+    t.pattern === 'vault' ||
+    t.pattern === 'crib';
   if (!transparentOverlay) {
     buf.rect(0, 0, w, h, t.wallTop);
   }
@@ -790,14 +799,10 @@ function drawBiomeWallTop16(
       buf.rect(cx, cy, 3, 1, t.wallTopDark);
     }
   } else if (t.pattern === 'oasis') {
-    // Bright vibrant turquoise (#58afa9) with gentle wide diagonal sheen matching 05_oasis.png!
-    for (let py = 0; py < h; py++) {
-      for (let px = 0; px < w; px++) {
-        const diag = (px + py) & 15;
-        if (diag >= 0 && diag <= 3) buf.set(px, py, '#60b8b2');
-      }
-    }
-    if (frame === 3) {
+    // Transparent overlay so `fillBiomeRoofRect`'s world-aligned 56px turquoise sheen bands flow seamlessly!
+    if (frame === 1) {
+      buf.rect(6, 7, 2, 1, '#72c8c2');
+    } else if (frame === 3) {
       // Organic asymmetric bright green kelp sprig matching 05_oasis.png
       buf.grid(5, 6, [
         '..l..',
@@ -851,35 +856,16 @@ function drawBiomeWallTop16(
       buf.line(5, 4, 8, 4, t.wallTopHi);
     }
   } else if (t.pattern === 'jungle') {
-    // DENSE BUMPY SERRATED LEAFY CANOPY PIXEL CLUSTERS (#5eb228 / #438428 / #286416) matching 11b_levelup.png!!
-    // Layered organic 5x4 staggered leaf crowns so Jungle walls look genuinely leafy, never flat boxes!
-    const tufts: Array<[number, number]> = [
-      [2, 2], [9, 1], [14, 3],
-      [5, 6], [12, 7], [0, 8],
-      [3, 12], [10, 11], [15, 13],
-    ];
-    for (let i = 0; i < tufts.length; i++) {
-      const [bx, by] = tufts[i]!;
-      const tx = (bx + frame * 3) & 15;
-      const ty = (by + (frame & 1) * 2) & 15;
-      const wrapSet = (px: number, py: number, col: string): void => {
-        buf.set((px + 16) & 15, (py + 16) & 15, col);
-      };
-      // Shaded dark leaf underside
-      wrapSet(tx - 1, ty + 2, t.wallTopDark);
-      wrapSet(tx, ty + 2, t.wallTopDark);
-      wrapSet(tx + 1, ty + 2, t.wallTopDark);
-      wrapSet(tx + 2, ty + 1, t.wallTopDark);
-      // Mid-canopy green leaf body
-      wrapSet(tx - 1, ty + 1, '#3a7a22');
-      wrapSet(tx, ty + 1, t.wallTop);
-      wrapSet(tx + 1, ty + 1, t.wallTop);
-      wrapSet(tx - 1, ty, t.wallTop);
-      wrapSet(tx + 2, ty, '#3a7a22');
-      // Vibrant sunlit lime-green leaf crown pixels
-      wrapSet(tx, ty, t.wallTopHi);
-      wrapSet(tx + 1, ty, t.wallTopHi);
-      wrapSet(tx, ty - 1, (i + frame) % 3 === 0 ? '#72c632' : t.wallTopHi);
+    // Transparent overlay melting seamlessly into `fillBiomeRoofRect`'s continuous leafy canopy!
+    // Subtle interior sunlit leaf tips (kept inside 3..12 so zero 16px tile seams appear)
+    if (frame === 1) {
+      buf.rect(5, 5, 2, 1, t.wallTopHi);
+      buf.set(6, 4, '#5fa436');
+      buf.rect(5, 6, 3, 1, t.wallTopDark);
+    } else if (frame === 3) {
+      buf.rect(9, 8, 2, 1, t.wallTopHi);
+      buf.set(10, 7, '#5fa436');
+      buf.rect(9, 9, 2, 1, t.wallTopDark);
     }
   } else if (t.pattern === 'labs') {
     // True 2-tier raw dark lab teal (#12333b) with crisp subtle #1d464f 16px panel grid seam matching 14_labs_6_1.png!
@@ -920,12 +906,12 @@ function drawBiomeWallTop16(
       buf.set(4 + frame * 2, 3, t.wallTopHi);
     }
   } else if (t.pattern === 'sewers' || t.pattern === 'pizza') {
-    // Solid mossy dark olive (#344030 / #384434) with subtle damp stone speckling
-    for (let py = 0; py < h; py++) {
-      for (let px = 0; px < w; px++) {
+    // Transparent overlay with subtle damp stone speckling melting seamlessly into mossy roof strata
+    for (let py = 1; py < h - 1; py++) {
+      for (let px = 1; px < w - 1; px++) {
         const hsh = hash2d(px, py, seed);
-        if (hsh > 236) buf.set(px, py, t.wallTopHi);
-        else if (hsh < 18) buf.set(px, py, t.wallTopDark);
+        if (hsh > 246) buf.set(px, py, t.wallTopHi);
+        else if (hsh < 10) buf.set(px, py, t.wallTopDark);
       }
     }
     if (frame === 2) {
@@ -933,13 +919,16 @@ function drawBiomeWallTop16(
       buf.set(6, 12, '#3d6628');
     }
   } else {
-    // Vault, Mansion, HQ, Crib: clean subtle roof stone/metal panels
-    for (let px = 0; px < w; px++) {
-      if (hash2d(px, frame, seed) > 180) buf.set(px, 0, t.wallTopHi);
-      if (hash2d(px, frame + 7, seed) < 90) buf.set(px, 15, t.wallTopDark);
+    // Vault, Mansion, HQ, Crib: transparent interior micro-detail (no tile-edge lines -> zero 16px roof seams!)
+    for (let py = 2; py < h - 2; py++) {
+      for (let px = 2; px < w - 2; px++) {
+        const hsh = hash2d(px, py, seed);
+        if (hsh > 251) buf.set(px, py, t.wallTopHi);
+        else if (hsh < 4) buf.set(px, py, t.wallTopDark);
+      }
     }
     if (frame === 2) {
-      buf.line(3, 8, 12, 8, t.wallTopDark);
+      buf.line(4, 8, 10, 8, t.wallTopDark);
     }
   }
 

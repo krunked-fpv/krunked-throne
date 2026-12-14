@@ -4,7 +4,7 @@ export interface PlaytestOverlayOptions {
   onVisibilityChange?: (visible: boolean) => void;
 }
 
-interface WarpEntry {
+export interface WarpEntry {
   label: string;
   area: AreaCode;
   loop?: number;
@@ -15,7 +15,7 @@ interface WeaponChoice {
   label: string;
 }
 
-const ZONE_AND_BOSS_WARPS: readonly WarpEntry[] = [
+export const ZONE_AND_BOSS_WARPS: readonly WarpEntry[] = [
   { label: '1-1 Desert', area: '1-1', loop: 0 },
   { label: '1-3 Big Bandit', area: '1-3', loop: 0 },
   { label: '2-1 Sewers', area: '2-1', loop: 0 },
@@ -30,13 +30,13 @@ const ZONE_AND_BOSS_WARPS: readonly WarpEntry[] = [
   { label: 'Loop 1', area: '1-1', loop: 1 },
 ];
 
-const SECRET_WARPS: readonly WarpEntry[] = [
+export const SECRET_WARPS: readonly WarpEntry[] = [
   { label: 'Oasis', area: '1-?' },
   { label: 'Pizza Sewers', area: '2-?' },
   { label: "Y.V.'s Mansion", area: '3-?' },
   { label: 'Crib', area: '$$$' },
   { label: 'Jungle', area: '5-?' },
-  { label: 'HQ', area: 'hq-1' },
+  { label: 'HQ', area: 'hq-1', loop: 1 },
 ];
 
 const QUICK_WEAPONS: readonly WeaponChoice[] = [
