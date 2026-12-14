@@ -21,7 +21,9 @@ import {
   hasMutation,
   hasUltra,
   healPlayer,
+  isDestructibleGiantBossOrb,
   isIndestructiblePropKind,
+  popDestructibleGiantBossOrb,
   spawnExplosion,
   spawnPickup,
 } from './helpers';
@@ -261,6 +263,14 @@ function resolveMeleeSlash(
       const dist = Math.hypot(dx, dy);
       const angDiff = Math.abs(normalizeAngle(Math.atan2(dy, dx) - proj.angle));
       if (dist > 11 && angDiff > halfArc + 0.25) continue;
+
+      // Giant Throne / Throne II rad orbs pop into clutch HP/ammo sustain pickups when struck by player melee!
+      if (proj.team === 'player' && isDestructibleGiantBossOrb(other)) {
+        popDestructibleGiantBossOrb(state, other, rng);
+        state.projectiles.splice(i, 1);
+        deflectedAny = true;
+        continue;
+      }
 
       // Enemy flames are snuffed/destroyed rather than reflected into player fireballs!
       if (proj.deflectsProjectiles && other.kind !== 'enemy_flame') {
@@ -1360,6 +1370,9 @@ export function stepProjectiles(
           other.kind !== 'enemy_laser' &&
           circleOverlap(proj.x, proj.y, proj.radius + 6, other.x, other.y, other.radius)
         ) {
+          if (isDestructibleGiantBossOrb(other)) {
+            popDestructibleGiantBossOrb(state, other, rng);
+          }
           state.projectiles.splice(j, 1);
         }
       }

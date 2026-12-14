@@ -718,4 +718,53 @@ describe('Playtest Suite V3 Wave 1 Regressions', () => {
     renderer.renderWorld(noopCtx, state, settings, 1);
     expect(drawnSprites.some((s) => s.startsWith('sprLilHunter'))).toBe(true);
   });
+
+  it('P1 [boss-mid]: melee swings (Wrench/Shovel/Energy Sword) pop giant Throne rad orbs into HP/ammo pickups instead of silently deflecting/destroying them', () => {
+    for (const weaponId of ['wrench', 'shovel', 'energy_sword'] as const) {
+      const state = createRunState({ mutant: 'crystal', seed: 7301 });
+      warpToArea(state, '7-3', 0);
+      givePlayerWeapon(state, 'hyper_rifle', 0, false);
+      givePlayerWeapon(state, weaponId, 1, false);
+      state.player.activeSlot = 1;
+      state.player.ammo.bullet = 0;
+      state.player.ammo.energy = 20;
+      state.player.hp = state.player.maxHp;
+      state.pickups = [];
+      state.projectiles = [];
+
+      const orbX = state.player.x + 18;
+      const orbY = state.player.y;
+      spawnEnemyProjectile(state, {
+        kind: 'boss_orb',
+        x: orbX,
+        y: orbY,
+        angle: Math.PI,
+        speed: 1.5,
+        damage: 4,
+        radius: 10,
+        lifeTicks: 120,
+        sprite: 'sprBigGuardianBullet',
+      });
+
+      const pickupsBefore = state.pickups.length;
+      stepSimulation(
+        state,
+        makeInput({
+          aimWorldX: orbX,
+          aimWorldY: orbY,
+          fireHeld: true,
+          firePressed: true,
+        }),
+      );
+
+      // Giant orb must be popped (not deflected as a player projectile!) and spawn an ammo/HP sustain pickup
+      const remainingGiantOrbs = state.projectiles.filter((p) => p.kind === 'boss_orb' && p.radius >= 9);
+      expect(remainingGiantOrbs.length, `${weaponId} must pop giant Throne orb rather than deflecting it`).toBe(0);
+      expect(
+        state.pickups.length,
+        `${weaponId} popping giant Throne orb must drop an ammo/HP pickup`,
+      ).toBeGreaterThan(pickupsBefore);
+      expect(state.pickups.some((pk) => pk.kind === 'ammo' || pk.kind === 'hp')).toBe(true);
+    }
+  });
 });

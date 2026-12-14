@@ -1843,6 +1843,85 @@ export function applyDamageToPlayer(
   return true;
 }
 
+/**
+ * Returns true for giant destructible Krunked Throne / Throne II green rad orbs
+ * (`boss_orb` with radius >= 9) that pop into clutch HP & carried-weapon-biased ammo pickups.
+ */
+export function isDestructibleGiantBossOrb(proj: ProjectileEntity): boolean {
+  return proj.team === 'enemy' && proj.kind === 'boss_orb' && proj.radius >= 9;
+}
+
+/**
+ * Pops a giant Throne / Throne II rad orb, emitting its green blast FX and spawning
+ * a clutch HP or carried-weapon-biased ammo pickup (respecting Crown of Life).
+ */
+export function popDestructibleGiantBossOrb(
+  state: SimState,
+  proj: ProjectileEntity,
+  rng: SeededRng,
+): void {
+  const player = state.player;
+  emitEvent(state, {
+    type: 'particle',
+    kind: 'explosion',
+    x: proj.x,
+    y: proj.y,
+    vx: 0,
+    vy: 0,
+    color: '#55ff66',
+    size: 18,
+    life: 8,
+    sprite: 'sprGreenExplosion',
+  });
+  emitEvent(state, {
+    type: 'sfx',
+    sound: 'sndExplosionS',
+    x: proj.x,
+    y: proj.y,
+    pitchJitter: 0.15,
+  });
+
+  // Strongly bias Throne I / Throne II giant orb ammo drops toward carried ranged weapons (classic NT sustain loop!)
+  const carriedTypes: Array<(typeof NON_MELEE_AMMO_TYPES)[number]> = [];
+  for (let s = 0; s < 2; s++) {
+    const sl = player.weapons[s];
+    if (!sl) continue;
+    const wDef = WEAPONS[sl.weaponId];
+    if (wDef && wDef.ammoType !== 'melee' && !carriedTypes.includes(wDef.ammoType)) {
+      carriedTypes.push(wDef.ammoType);
+    }
+  }
+  let lowestCarried: (typeof NON_MELEE_AMMO_TYPES)[number] | null = null;
+  let lowestFill = Infinity;
+  for (let c = 0; c < carriedTypes.length; c++) {
+    const at = carriedTypes[c]!;
+    const mx = Math.max(1, player.ammoMax[at] ?? 1);
+    const fill = (player.ammo[at] ?? 0) / mx;
+    if (fill < lowestFill) {
+      lowestFill = fill;
+      lowestCarried = at;
+    }
+  }
+  const criticallyLowAmmo = lowestCarried !== null && lowestFill < 0.25;
+  const hpChance = criticallyLowAmmo ? 0.2 : player.hp <= player.maxHp * 0.5 ? 0.55 : 0.35;
+  if (state.crown !== 'life' && player.hp < player.maxHp && rng.chance(hpChance)) {
+    spawnPickup(state, 'hp', proj.x, proj.y, { value: 2 }, rng);
+  } else {
+    const ammoType =
+      lowestCarried !== null && rng.chance(0.88)
+        ? lowestCarried
+        : rng.pick(NON_MELEE_AMMO_TYPES);
+    spawnPickup(
+      state,
+      'ammo',
+      proj.x,
+      proj.y,
+      { ammoType, value: AMMO_PICKUP_AMOUNT[ammoType] },
+      rng,
+    );
+  }
+}
+
 registerDefaultPhysicsCombatHooks({
   damagePlayer: (state, damage, cause, killerSprite, opts) => {
     const rng = SeededRng.fromState(state.rngState);
