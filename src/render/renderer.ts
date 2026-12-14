@@ -327,6 +327,23 @@ export function clampCenteredLabelX(
 }
 
 /**
+ * Clamps a world-space overlay Y coordinate strictly inside the vertical viewport band
+ * `[viewTop + topInset, viewTop + viewH - bottomInset]` so floating pickup callouts and
+ * `[E]` interaction pills never clip beneath the top HUD or past the bottom viewport edge.
+ */
+export function clampWorldOverlayY(
+  rawY: number,
+  viewTop: number,
+  viewH: number,
+  topInset: number = 42,
+  bottomInset: number = 14,
+): number {
+  const minY = viewTop + topInset;
+  const maxY = viewTop + Math.max(topInset, viewH - bottomInset);
+  return Math.max(minY, Math.min(maxY, rawY));
+}
+
+/**
  * Teleport-safe 2D interpolation: prevents 1-frame streak artifacts when an entity
  * spawns from an uninitialized origin or teleports (e.g., Crystal Throne Butt,
  * Guardian blink, area warp, or portal snap).
@@ -2350,6 +2367,7 @@ export class GameRenderer {
     cursorScreen?: { x: number; y: number },
     inputMode: RenderInputDeviceMode = 'kbm',
     gamepadFamily: GamepadFamily = 'generic',
+    suppressWorldOverlays: boolean = false,
   ): void {
     const w = settings.widescreen ? LOGICAL_WIDTH_16_9 : LOGICAL_WIDTH_4_3;
     const h = LOGICAL_HEIGHT;
@@ -2650,13 +2668,15 @@ export class GameRenderer {
     this.renderShockwaves(ctx);
     this.renderImpactStars(ctx);
     this.renderParticles(ctx, state, worldSnap, alpha, activeScale);
-    const crossWorldX = cursorScreen ? viewLeft + cursorScreen.x : playerX + Math.cos(liveAimAngle ?? state.player.aimAngle) * 32;
-    const crossWorldY = cursorScreen ? viewTop + cursorScreen.y : playerY + Math.sin(liveAimAngle ?? state.player.aimAngle) * 32;
-    this.renderFloatingTexts(ctx, state, viewLeft, viewTop, w, crossWorldX, crossWorldY);
+    if (!suppressWorldOverlays) {
+      const crossWorldX = cursorScreen ? viewLeft + cursorScreen.x : playerX + Math.cos(liveAimAngle ?? state.player.aimAngle) * 32;
+      const crossWorldY = cursorScreen ? viewTop + cursorScreen.y : playerY + Math.sin(liveAimAngle ?? state.player.aimAngle) * 32;
+      this.renderFloatingTexts(ctx, state, viewLeft, viewTop, w, h, crossWorldX, crossWorldY);
 
-    // Nearby weapon & interactable prop prompts in world space (adaptive KBM/gamepad/touch, viewport-clamped)
-    this.renderNearbyWeaponPrompt(ctx, state, playerX, playerY, inputMode, viewLeft, viewTop, w, gamepadFamily);
-    this.renderNearbyPropPrompt(ctx, state, playerX, playerY, inputMode, viewLeft, viewTop, w, gamepadFamily);
+      // Nearby weapon & interactable prop prompts in world space (adaptive KBM/gamepad/touch, viewport-clamped)
+      this.renderNearbyWeaponPrompt(ctx, state, playerX, playerY, inputMode, viewLeft, viewTop, w, h, gamepadFamily);
+      this.renderNearbyPropPrompt(ctx, state, playerX, playerY, inputMode, viewLeft, viewTop, w, h, gamepadFamily);
+    }
 
     ctx.restore();
 
@@ -6768,6 +6788,7 @@ export class GameRenderer {
     viewLeft: number,
     viewTop: number,
     viewW: number,
+    viewH: number,
     crossWorldX?: number,
     crossWorldY?: number,
   ): void {
@@ -6784,10 +6805,12 @@ export class GameRenderer {
       return;
     }
 
-    // Strictly clamp below top HUD boxes & low-ammo row (screen y >= 48 with bottom baseline),
+    // Strictly clamp below top HUD boxes & low-ammo row (screen y >= 48 with bottom baseline)
+    // and above bottom viewport edge/timer (screen y <= viewH - 14),
     // horizontally clamp measured outlined text within [viewLeft + 4, viewLeft + viewW - textW - 4],
     // dodge crosshair, and separate colliding labels cleanly.
     const minWorldY = viewTop + 48;
+    const maxWorldY = viewTop + Math.max(48, viewH - 14);
     const placed: Array<{ x: number; y: number; halfW: number }> = [];
 
     for (let i = 0; i < this.floatingTexts.length; i++) {
@@ -6797,7 +6820,7 @@ export class GameRenderer {
       const outlinedW = Math.ceil(measuredW) + 3; // +2px 1px left/right outline + 1px sub-pixel round cushion
       const halfW = Math.max(10, outlinedW * 0.5);
       const drawX = clampCenteredLabelX(ft.x, outlinedW, viewLeft, viewW, 4);
-      let drawY = Math.max(minWorldY, ft.y);
+      let drawY = clampWorldOverlayY(ft.y, viewTop, viewH, 48, 14);
 
       // Keep LOW AMMO / pickup callouts cleanly clear of the aiming reticle
       if (
@@ -6807,7 +6830,7 @@ export class GameRenderer {
         Math.abs(drawY - 4 - crossWorldY) < 12
       ) {
         const aboveY = crossWorldY - 13;
-        drawY = aboveY >= minWorldY ? aboveY : crossWorldY + 18;
+        drawY = aboveY >= minWorldY ? aboveY : Math.min(maxWorldY, crossWorldY + 18);
       }
 
       // Separate vertically against previously placed labels (both above and clamped below HUD)
@@ -6816,8 +6839,11 @@ export class GameRenderer {
         for (let j = 0; j < placed.length; j++) {
           const prev = placed[j]!;
           if (Math.abs(prev.x - drawX) < prev.halfW + halfW + 5 && Math.abs(prev.y - drawY) < 11) {
-            drawY = prev.y - 11 >= minWorldY ? prev.y - 11 : prev.y + 11;
-            collided = true;
+            const candidateY = prev.y - 11 >= minWorldY ? prev.y - 11 : Math.min(maxWorldY, prev.y + 11);
+            if (candidateY !== drawY) {
+              drawY = candidateY;
+              collided = true;
+            }
           }
         }
         if (
@@ -6827,8 +6853,11 @@ export class GameRenderer {
           Math.abs(drawX - crossWorldX) < halfW + 10 &&
           Math.abs(drawY - 4 - crossWorldY) < 12
         ) {
-          drawY = crossWorldY + 18;
-          collided = true;
+          const dodgeY = Math.min(maxWorldY, crossWorldY + 18);
+          if (dodgeY !== drawY) {
+            drawY = dodgeY;
+            collided = true;
+          }
         }
         if (!collided) break;
       }
@@ -6877,6 +6906,7 @@ export class GameRenderer {
     viewLeft: number = 0,
     viewTop: number = 0,
     viewW: number = this.logicalWidth,
+    viewH: number = this.logicalHeight,
     gamepadFamily: GamepadFamily = 'generic',
   ): void {
     if (!state.player.alive || state.phase !== 'playing') return;
@@ -6906,10 +6936,10 @@ export class GameRenderer {
     const measured = this.fonts.measure(fullText, 'fntSmall');
     const pillW = measured.width + 6;
     const pillH = 9;
-    // Positioned neatly BELOW the dropped weapon and horizontally clamped inside viewport margins
+    // Positioned neatly BELOW the dropped weapon and clamped inside all 4 viewport margins
     const clampedCenterX = clampCenteredLabelX(nearest.x, pillW, viewLeft, viewW, 4);
     const px = Math.round(clampedCenterX - pillW * 0.5);
-    const py = Math.max(Math.round(viewTop + 42), Math.round(nearest.y + 8));
+    const py = Math.round(clampWorldOverlayY(nearest.y + 8, viewTop, viewH, 42, pillH + 4));
     ctx.save();
     ctx.fillStyle = 'rgba(10, 8, 16, 0.88)';
     ctx.fillRect(px, py, pillW, pillH);
@@ -6941,6 +6971,7 @@ export class GameRenderer {
     viewLeft: number = 0,
     viewTop: number = 0,
     viewW: number = this.logicalWidth,
+    viewH: number = this.logicalHeight,
     gamepadFamily: GamepadFamily = 'generic',
   ): void {
     if (!state.player.alive || state.phase !== 'playing') return;
@@ -6975,9 +7006,14 @@ export class GameRenderer {
     const bob = Math.round(Math.sin(this.renderTimeSec * 5.5) * 1.2);
     const clampedCenterX = clampCenteredLabelX(nearest.x, pillW, viewLeft, viewW, 4);
     const px = Math.round(clampedCenterX - pillW * 0.5);
-    const py = Math.max(
-      Math.round(viewTop + 42),
-      Math.round(nearest.y - Math.max(16, nearest.radius + 8) - pillH + bob),
+    const py = Math.round(
+      clampWorldOverlayY(
+        nearest.y - Math.max(16, nearest.radius + 8) - pillH + bob,
+        viewTop,
+        viewH,
+        42,
+        pillH + 4,
+      ),
     );
 
     ctx.save();

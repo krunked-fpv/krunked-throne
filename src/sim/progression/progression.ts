@@ -1677,6 +1677,16 @@ export function loadAreaIntoState(
   player.hammerheadWallTicks = 0;
   player.allyCount = 0;
   player.frogRooted = false;
+  // Clear transient burst-fire & recoil state so mid-burst weapons (e.g. Grenade Rifle,
+  // Assault Rifle, Y.V. Pop Pop) never auto-fire into the next area's spawn alcove on arrival.
+  for (let s = 0; s < 2; s++) {
+    const slot = player.weapons[s];
+    if (slot) {
+      slot.burstRemaining = 0;
+      slot.burstTimer = 0;
+      slot.kickOffset = 0;
+    }
+  }
 
   // Chicken headless: entering portal regrows head (-2 max HP)
   if (isTransition && player.mutant === 'chicken' && player.headlessTicks > 0) {

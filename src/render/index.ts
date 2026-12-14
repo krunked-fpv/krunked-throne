@@ -46,6 +46,7 @@ export {
   HELD_WEAPON_BEHIND_SIN_THRESHOLD,
   SOUTH_WALL_OCCLUSION_FOOT_OFFSET,
   clampCenteredLabelX,
+  clampWorldOverlayY,
   computeHeldWeaponAnchor,
   isSmoothMotionEnabled,
   isSouthOccludingWallTile,

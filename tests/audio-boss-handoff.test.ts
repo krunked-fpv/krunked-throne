@@ -13,11 +13,14 @@ import {
   resolveSynthMusicTheme,
 } from '@/audio';
 import { GameApp, getBossMusicStatus } from '@/app/game-app';
+import { CameraController } from '@/render/camera';
 import { stepSimulation, warpToArea } from '@/sim/ai';
 import { damageProp } from '@/sim/combat';
 import { SeededRng, drainEvents } from '@/sim/core';
 import { createRunState, isDelayedIntroBossState } from '@/sim/entities';
 import { loadAreaIntoState } from '@/sim/progression';
+import { DEFAULT_TARGET_FPS, LOGICAL_HEIGHT, LOGICAL_WIDTH_16_9 } from '@/contracts';
+import { HudRenderer, isBossIntroSplashActive } from '@/ui';
 
 function makeMockAudioContext() {
   const startedBuffers: Array<{ loop: boolean; buffer: AudioBuffer | null }> = [];
@@ -735,6 +738,86 @@ describe('Track 2: Clean-Room public/music/manifest.json Drop-In Loader & AudioE
       expect(hasManifestMusicTracks(bundle.manifest)).toBe(false);
     } finally {
       globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('Backlog #17: Delayed-Intro Boss HUD Splash Guard Alignment', () => {
+  it('suppresses Boss Intro splash across sleep (3-3/7-3), await_drop (5-3), and idle_desk (hq-3) even if introTicks > 0, then shows on wake', () => {
+    const cases = [
+      { area: '3-3' as const, loop: 0, delayedState: 'sleep', awakeState: 'active', seed: 17001 },
+      { area: '7-3' as const, loop: 0, delayedState: 'sleep', awakeState: 'orb_volley', seed: 17002 },
+      { area: '5-3' as const, loop: 0, delayedState: 'await_drop', awakeState: 'arrive_slam', seed: 17003 },
+      { area: 'hq-3' as const, loop: 1, delayedState: 'idle_desk', awakeState: 'dash_start', seed: 17004 },
+    ];
+
+    const bundle = createFallbackBundle();
+    const hud = new HudRenderer(bundle);
+    const camera = new CameraController();
+    const renderSettings = {
+      widescreen: true,
+      targetFps: DEFAULT_TARGET_FPS,
+      classic30Fps: false,
+      screenShakeScale: 1,
+      crosshairStyle: 0,
+      showFps: false,
+      pixelSnap: true,
+    };
+
+    for (const tc of cases) {
+      const state = createRunState({ mutant: 'fish', seed: tc.seed });
+      warpToArea(state, tc.area, tc.loop);
+      expect(state.boss).not.toBeNull();
+      const bossEntity = state.enemies.find((e) => e.id === state.boss!.entityId);
+      expect(bossEntity).toBeDefined();
+      expect(bossEntity!.aiState).toBe(tc.delayedState);
+      expect(isDelayedIntroBossState(bossEntity!.aiState)).toBe(true);
+
+      // Even when introTicks is forced > 0 during a delayed pre-wake state, HUD MUST suppress the splash
+      state.boss!.introTicks = 45;
+      expect(isBossIntroSplashActive(state)).toBe(false);
+
+      // Spy on full-screen dark splash fill (#09060e / #09060d): must NOT trigger while delayed
+      const fillRects: Array<{ fill: string; w: number; h: number }> = [];
+      const canvas = makeFakeCanvas();
+      const ctx = canvas.getContext('2d')!;
+      const origFillRect = ctx.fillRect;
+      ctx.fillRect = (_x: number, _y: number, w: number, h: number) => {
+        fillRects.push({ fill: String(ctx.fillStyle), w, h });
+        origFillRect.call(ctx, _x, _y, w, h);
+      };
+
+      hud.render(ctx, {
+        state,
+        camera,
+        renderSettings,
+        fps: 60,
+        width: LOGICAL_WIDTH_16_9,
+        height: LOGICAL_HEIGHT,
+      });
+      const drewDelayedSplash = fillRects.some(
+        (r) => (r.fill === '#09060e' || r.fill === '#09060d') && r.w === LOGICAL_WIDTH_16_9 && r.h === LOGICAL_HEIGHT,
+      );
+      expect(drewDelayedSplash).toBe(false);
+
+      // Once awakened into active combat state, Boss Intro splash activates cleanly
+      bossEntity!.aiState = tc.awakeState;
+      expect(isDelayedIntroBossState(bossEntity!.aiState)).toBe(false);
+      expect(isBossIntroSplashActive(state)).toBe(true);
+
+      fillRects.length = 0;
+      hud.render(ctx, {
+        state,
+        camera,
+        renderSettings,
+        fps: 60,
+        width: LOGICAL_WIDTH_16_9,
+        height: LOGICAL_HEIGHT,
+      });
+      const drewAwakeSplash = fillRects.some(
+        (r) => (r.fill === '#09060e' || r.fill === '#09060d') && r.w === LOGICAL_WIDTH_16_9 && r.h === LOGICAL_HEIGHT,
+      );
+      expect(drewAwakeSplash).toBe(true);
     }
   });
 });

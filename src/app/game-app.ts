@@ -1150,6 +1150,7 @@ export class GameApp {
       const latestGp = this.input.getGamepadInfo();
       const curInputMode = this.input.getInputMode();
       if (this.simState && this.shouldRenderWorldBehindScreen(this.screen)) {
+        // Suppress transient world prompts (`[E] ...`) and floating texts behind Pause / Game Over overlays
         this.renderWorldWithMode(
           this.simState,
           latestSave.render,
@@ -1157,6 +1158,7 @@ export class GameApp {
           undefined,
           curInputMode,
           latestGp.family,
+          true,
         );
         if (this.shouldRenderHudBehindScreen(this.screen)) {
           this.renderHudWithMode(
@@ -1205,6 +1207,7 @@ export class GameApp {
     pointerLogical: { x: number; y: number } | undefined,
     inputMode: InputDeviceMode,
     gamepadFamily: GamepadFamily = 'generic',
+    suppressWorldOverlays: boolean = false,
   ): void {
     this.renderer.renderWorld(
       this.ctx,
@@ -1214,6 +1217,7 @@ export class GameApp {
       pointerLogical,
       inputMode,
       gamepadFamily,
+      suppressWorldOverlays,
     );
   }
 

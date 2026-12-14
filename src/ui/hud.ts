@@ -13,6 +13,7 @@ import { getGamepadGlyphs } from '@/input';
 import { BitmapFontRenderer } from '@/render/bitmap-font';
 import type { CameraController } from '@/render/camera';
 import { SpriteRenderer } from '@/render/sprites';
+import { isDelayedIntroBossState } from '@/sim/entities/spawner';
 import {
   DEFAULT_UI_DATA_PROVIDER,
   resolveWeaponLabel,
@@ -110,6 +111,35 @@ export function formatPortalAreaCallout(
 }
 
 export const BOSS_INTRO_MAX_TICKS = 45;
+
+/**
+ * Determines whether the full-screen Boss Intro splash should be active for `state`,
+ * suppressing it while delayed-intro bosses remain in pre-wake states (`sleep`,
+ * `await_drop`, `idle_desk`) so HUD splashes stay aligned with delayed boss audio.
+ */
+export function isBossIntroSplashActive(state: SimState): boolean {
+  const boss = state.boss;
+  if (!boss || boss.defeated || boss.introTicks <= 0) return false;
+  const bossEntity = state.enemies.find((e) => e.id === boss.entityId);
+  if (bossEntity && isDelayedIntroBossState(bossEntity.aiState)) return false;
+  return true;
+}
+
+/**
+ * Computes right-aligned anchor coordinates for the MM:SS.cc gameplay run timer.
+ * In `touch` mode, shifts left of the bottom-right `USE` edge trigger (`x = width - 30..width - 4`)
+ * so the timer stays cleanly legible with zero overlap on both 4:3 and 16:9 mobile viewports.
+ */
+export function computeHudTimerPosition(
+  width: number,
+  height: number,
+  inputMode: HudInputDeviceMode = 'kbm',
+): { x: number; y: number } {
+  return {
+    x: inputMode === 'touch' ? width - 36 : width - 4,
+    y: height - 10,
+  };
+}
 
 /**
  * Normalized Boss Intro animation curve against INTRO_MAX_TICKS = 45 (Bug #6):
@@ -1113,11 +1143,7 @@ export class HudRenderer {
   }
 
   private isBossIntroActive(state: SimState): boolean {
-    const boss = state.boss;
-    if (!boss || boss.defeated || boss.introTicks <= 0) return false;
-    const bossEntity = state.enemies.find((e) => e.id === boss.entityId);
-    if (bossEntity && bossEntity.aiState === 'sleep') return false;
-    return true;
+    return isBossIntroSplashActive(state);
   }
 
   /**
@@ -1186,7 +1212,7 @@ export class HudRenderer {
 
     this.renderTopLeftHud(ctx, state, inputMode, gamepadFamily);
     this.renderTopRightMutations(ctx, state, renderSettings, fps, width);
-    this.renderBottomRightTimer(ctx, state, width, height);
+    this.renderBottomRightTimer(ctx, state, width, height, inputMode);
     this.renderVaultProtoChestIndicator(ctx, state, hud.protoChestWeaponId, height);
     this.renderOffscreenChestIndicators(ctx, state, camera, width, height);
     this.renderOffscreenPortalIndicator(ctx, state, camera, width, height);
@@ -1467,9 +1493,11 @@ export class HudRenderer {
     state: SimState,
     width: number,
     height: number,
+    inputMode: HudInputDeviceMode = 'kbm',
   ): void {
     const timeStr = formatRunTimer(state.stats.timeTicks);
-    this.fonts.draw(ctx, timeStr, width - 4, height - 10, 'fntM1', {
+    const pos = computeHudTimerPosition(width, height, inputMode);
+    this.fonts.draw(ctx, timeStr, pos.x, pos.y, 'fntM1', {
       align: 'right',
       color: '#ffffff',
       outline: true,
@@ -1652,11 +1680,8 @@ export class HudRenderer {
     width: number,
     height: number,
   ): void {
-    const boss = state.boss;
-    if (!boss || boss.defeated || boss.introTicks <= 0) return;
-
-    const bossEntity = state.enemies.find((e) => e.id === boss.entityId);
-    if (bossEntity && bossEntity.aiState === 'sleep') return;
+    if (!isBossIntroSplashActive(state)) return;
+    const boss = state.boss!;
 
     const rawName = this.data.getEnemy(boss.bossId)?.name ?? boss.name;
     const bossDisplayName = resolveBossDisplayName(boss.bossId, rawName, this.isSteamMode);
