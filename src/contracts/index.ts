@@ -19,7 +19,7 @@ export const PORTAL_CARRYOVER_MAX_PICKUPS = 24;
 export const PORTAL_CARRYOVER_SUCTION_RADIUS = 128;
 export const PORTAL_CHEST_PULL_RADIUS = 44;
 export const PORTAL_CARRYOVER_WEAPON_GRACE_TICKS = 12;
-export const PORTAL_CARRYOVER_PICKUP_GRACE_TICKS = 8;
+export const PORTAL_CARRYOVER_PICKUP_GRACE_TICKS = 12;
 
 // ============================================================================
 // 1. ASSET MANIFEST & ORACLE CONTRACTS (@extractor -> @renderer, @audio, @gameplay)

@@ -2203,22 +2203,35 @@ export function stepPlayerAndCombat(
       // Partition solid props into flat-faced rectangular cover AABBs (cars, generators, desks)
       // and cylindrical round props (barrels, pipes, pillars) that support smooth circular corner-gliding!
       let solidPropBoxes: SolidBox[] | undefined;
-      let roundSolidProps: Array<{ id: number; x: number; y: number; radius: number }> | undefined;
+      let roundSolidProps:
+        | Array<{ id: number; x: number; y: number; radius: number; minDist: number; minDistSq: number }>
+        | undefined;
       if (!state.portal.entered) {
         for (let i = 0; i < state.props.length; i++) {
           const prop = state.props[i]!;
           if (!prop.solid || prop.hp <= 0 || prop.opened) continue;
           if (ROUND_SOLID_PROP_KINDS.has(prop.kind)) {
             const propR = Math.max(4, prop.radius * 0.72);
-            const minDist = player.radius + propR;
+            const nominalMinDist = player.radius + propR;
             const ovDx = player.x - prop.x;
             const ovDy = player.y - prop.y;
+            const startDistSq = ovDx * ovDx + ovDy * ovDy;
             // Unstuck safety: if player already overlaps this round prop, skip so player can walk free
-            if (ovDx * ovDx + ovDy * ovDy < (minDist - 0.05) * (minDist - 0.05)) {
+            if (startDistSq < (nominalMinDist - 0.05) * (nominalMinDist - 0.05)) {
               continue;
             }
+            const nominalMinDistSq = nominalMinDist * nominalMinDist;
+            const minDistSq = startDistSq < nominalMinDistSq ? startDistSq : nominalMinDistSq;
+            const minDist = startDistSq < nominalMinDistSq ? Math.sqrt(startDistSq) : nominalMinDist;
             if (!roundSolidProps) roundSolidProps = [];
-            roundSolidProps.push({ id: prop.id, x: prop.x, y: prop.y, radius: propR });
+            roundSolidProps.push({
+              id: prop.id,
+              x: prop.x,
+              y: prop.y,
+              radius: propR,
+              minDist,
+              minDistSq,
+            });
             continue;
           }
           const half = Math.max(4, prop.radius * 0.8);
@@ -2249,111 +2262,262 @@ export function stepPlayerAndCombat(
         solidPropBoxes,
       );
 
-      // Resolve smooth circular collision + corner-assist around cylindrical props (barrels, pipes, pillars)
-      // then re-clamp through moveCircleWithSlide so a prop can never push the player into a solid wall.
+      // Resolve swept circular collision + tangent corner-glide around cylindrical props (barrels, pipes, pillars)
+      // while jointly enforcing BOTH wall/box clearance AND strict round-prop non-penetration so wall clamping
+      // can never push the player back inside a solid barrel and trigger next-tick overlap bypass.
       if (roundSolidProps) {
-        let nx = mv.x;
-        let ny = mv.y;
-        let hitRoundProp = false;
-        const stepLen = Math.hypot(moveDx, moveDy);
-        const mdx = stepLen > 1e-6 ? moveDx / stepLen : 0;
-        const mdy = stepLen > 1e-6 ? moveDy / stepLen : 0;
+        const activeRoundProps = roundSolidProps;
+        const overlapsAnyRoundProp = (x: number, y: number): boolean => {
+          for (let i = 0; i < activeRoundProps.length; i++) {
+            const rp = activeRoundProps[i]!;
+            const dx = x - rp.x;
+            const dy = y - rp.y;
+            if (dx * dx + dy * dy < rp.minDistSq) {
+              return true;
+            }
+          }
+          return false;
+        };
 
-        for (let pass = 0; pass < 2; pass++) {
-          let passHit = false;
-          for (let i = 0; i < roundSolidProps.length; i++) {
-            const rp = roundSolidProps[i]!;
-            const minDist = player.radius + rp.radius;
-            const ox = nx - rp.x;
-            const oy = ny - rp.y;
-            const distSq = ox * ox + oy * oy;
-            if (distSq >= minDist * minDist) continue;
+        const findEarliestRoundHit = (
+          x0: number,
+          y0: number,
+          dx: number,
+          dy: number,
+        ): { t: number; prop: (typeof activeRoundProps)[number] | null } => {
+          const a = dx * dx + dy * dy;
+          let earliestT = 2;
+          let hitProp: (typeof activeRoundProps)[number] | null = null;
+          if (a > 1e-12) {
+            const tangentEps = -1e-7 * Math.sqrt(a);
+            for (let i = 0; i < activeRoundProps.length; i++) {
+              const rp = activeRoundProps[i]!;
+              const fx = x0 - rp.x;
+              const fy = y0 - rp.y;
+              const b = 2 * (fx * dx + fy * dy);
+              // Ignore purely tangent or outward motion (including floating-point noise on tangent slides)
+              if (b >= tangentEps) continue;
+              const c = fx * fx + fy * fy - rp.minDistSq;
+              if (c <= 1e-9) {
+                if (0 < earliestT) {
+                  earliestT = 0;
+                  hitProp = rp;
+                }
+                continue;
+              }
+              const disc = b * b - 4 * a * c;
+              if (disc < 0) continue;
+              const t = (-b - Math.sqrt(disc)) / (2 * a);
+              if (t >= 0 && t <= 1 && t < earliestT) {
+                earliestT = t;
+                hitProp = rp;
+              }
+            }
+          }
+          if (!hitProp && overlapsAnyRoundProp(x0 + dx, y0 + dy)) {
+            let worstPen = -Infinity;
+            for (let i = 0; i < activeRoundProps.length; i++) {
+              const rp = activeRoundProps[i]!;
+              const pen = rp.minDist - Math.hypot(x0 + dx - rp.x, y0 + dy - rp.y);
+              if (pen > worstPen) {
+                worstPen = pen;
+                hitProp = rp;
+              }
+            }
+            earliestT = 0;
+          }
+          return { t: earliestT, prop: hitProp };
+        };
 
-            passHit = true;
-            hitRoundProp = true;
-            let rx: number;
-            let ry: number;
-            if (distSq > 1e-8) {
-              const dist = Math.sqrt(distSq);
-              rx = ox / dist;
-              ry = oy / dist;
-            } else if (stepLen > 1e-6) {
-              rx = -mdx;
-              ry = -mdy;
+        const segmentClearsRoundProps = (
+          x0: number,
+          y0: number,
+          x1: number,
+          y1: number,
+        ): boolean => {
+          if (overlapsAnyRoundProp(x1, y1)) return false;
+          return findEarliestRoundHit(x0, y0, x1 - x0, y1 - y0).prop === null;
+        };
+
+        const trySlideJointly = (
+          fromX: number,
+          fromY: number,
+          sdx: number,
+          sdy: number,
+        ): { x: number; y: number; hitX: boolean; hitY: boolean } => {
+          if (sdx === 0 && sdy === 0) {
+            return { x: fromX, y: fromY, hitX: false, hitY: false };
+          }
+          const full = moveCircleWithSlide(
+            state.map,
+            fromX,
+            fromY,
+            sdx,
+            sdy,
+            player.radius,
+            solidPropBoxes,
+          );
+          if (segmentClearsRoundProps(fromX, fromY, full.x, full.y)) {
+            return { x: full.x, y: full.y, hitX: full.hitX, hitY: full.hitY };
+          }
+          let lo = 0;
+          let hi = 1;
+          let bestX = fromX;
+          let bestY = fromY;
+          let bestHitX = full.hitX;
+          let bestHitY = full.hitY;
+          for (let iter = 0; iter < 8; iter++) {
+            const mid = (lo + hi) * 0.5;
+            const cand = moveCircleWithSlide(
+              state.map,
+              fromX,
+              fromY,
+              sdx * mid,
+              sdy * mid,
+              player.radius,
+              solidPropBoxes,
+            );
+            if (segmentClearsRoundProps(fromX, fromY, cand.x, cand.y)) {
+              lo = mid;
+              bestX = cand.x;
+              bestY = cand.y;
+              bestHitX = cand.hitX;
+              bestHitY = cand.hitY;
             } else {
-              rx = 1;
-              ry = 0;
+              hi = mid;
+            }
+          }
+          return { x: bestX, y: bestY, hitX: bestHitX, hitY: bestHitY };
+        };
+
+        const startX = player.x;
+        const startY = player.y;
+        const segDx = mv.x - startX;
+        const segDy = mv.y - startY;
+        const firstHit = findEarliestRoundHit(startX, startY, segDx, segDy);
+
+        if (firstHit.prop) {
+          const hitRp = firstHit.prop;
+          const stepLen = Math.hypot(moveDx, moveDy);
+          const mdx = stepLen > 1e-6 ? moveDx / stepLen : 0;
+          const mdy = stepLen > 1e-6 ? moveDy / stepLen : 0;
+
+          // 1. Advance cleanly up to contact without penetrating walls, boxes, or any round prop
+          let contactX = startX;
+          let contactY = startY;
+          let approachHitX = false;
+          let approachHitY = false;
+          if (firstHit.t > 1e-4) {
+            const tSafe = Math.max(0, firstHit.t - 1e-3);
+            const candX = startX + segDx * tSafe;
+            const candY = startY + segDy * tSafe;
+            if (
+              !isCircleOverlappingSolid(state.map, candX, candY, player.radius, solidPropBoxes) &&
+              segmentClearsRoundProps(startX, startY, candX, candY)
+            ) {
+              contactX = candX;
+              contactY = candY;
+              approachHitX = mv.hitX && Math.abs(moveDx) > 1e-6 && Math.abs(segDx) < Math.abs(moveDx) - 1e-4;
+              approachHitY = mv.hitY && Math.abs(moveDy) > 1e-6 && Math.abs(segDy) < Math.abs(moveDy) - 1e-4;
+            } else {
+              const appr = trySlideJointly(startX, startY, segDx * tSafe, segDy * tSafe);
+              contactX = appr.x;
+              contactY = appr.y;
+              approachHitX = appr.hitX;
+              approachHitY = appr.hitY;
+            }
+          }
+
+          // 2. Smooth tangent glide around the blocking cylindrical prop while staying outside ALL solids
+          let finalX = contactX;
+          let finalY = contactY;
+          let slideHitX = false;
+          let slideHitY = false;
+
+          if (stepLen > 1e-4) {
+            const ox = contactX - hitRp.x;
+            const oy = contactY - hitRp.y;
+            const oLen = Math.hypot(ox, oy);
+            const rx = oLen > 1e-6 ? ox / oLen : -mdx;
+            const ry = oLen > 1e-6 ? oy / oLen : -mdy;
+
+            const intoDot = -(mdx * rx + mdy * ry);
+            const cross = mdx * ry - mdy * rx;
+            let side: 1 | -1;
+            if (Math.abs(cross) >= 0.08) {
+              side = cross > 0 ? 1 : -1;
+            } else {
+              // Head-on tie-break: steer toward whichever side has player-radius clearance
+              const probeDist = hitRp.minDist + 2;
+              const posX = hitRp.x + ry * probeDist;
+              const posY = hitRp.y - rx * probeDist;
+              const negX = hitRp.x - ry * probeDist;
+              const negY = hitRp.y + rx * probeDist;
+              const posOpen =
+                !isCircleOverlappingSolid(state.map, posX, posY, player.radius, solidPropBoxes) &&
+                !overlapsAnyRoundProp(posX, posY);
+              const negOpen =
+                !isCircleOverlappingSolid(state.map, negX, negY, player.radius, solidPropBoxes) &&
+                !overlapsAnyRoundProp(negX, negY);
+              if (posOpen !== negOpen) {
+                side = posOpen ? 1 : -1;
+              } else {
+                side = (hitRp.id & 1) === 0 ? 1 : -1;
+              }
             }
 
-            // Push cleanly outside circular prop radius
-            const targetDist = minDist + 0.02;
-            nx = rp.x + rx * targetDist;
-            ny = rp.y + ry * targetDist;
+            const remDx = mv.x - contactX;
+            const remDy = mv.y - contactY;
+            const tanX = side * ry;
+            const tanY = -side * rx;
+            const naturalSlide = Math.max(0, remDx * tanX + remDy * tanY);
+            const assistSlide = intoDot > 0.35 ? Math.min(stepLen * 0.65, 2.2) : 0;
+            const slideAmt = Math.max(naturalSlide, assistSlide);
 
-            // Smooth tangent corner-glide when pushing into a round prop so W/A/S/D never snags dead
-            if (stepLen > 1e-4) {
-              const intoDot = -(mdx * rx + mdy * ry);
-              if (intoDot > 0.35) {
-                const cross = mdx * ry - mdy * rx;
-                let side: 1 | -1;
-                if (Math.abs(cross) >= 0.08) {
-                  side = cross > 0 ? 1 : -1;
-                } else {
-                  // Head-on tie-break: steer toward whichever side has open floor
-                  const probeDist = targetDist + 2;
-                  const posOpen = !isWorldSolid(state.map, rp.x + ry * probeDist, rp.y - rx * probeDist);
-                  const negOpen = !isWorldSolid(state.map, rp.x - ry * probeDist, rp.y + rx * probeDist);
-                  if (posOpen !== negOpen) {
-                    side = posOpen ? 1 : -1;
-                  } else {
-                    side = (rp.id & 1) === 0 ? 1 : -1;
-                  }
-                }
-                const slideAmt = Math.min(stepLen * 0.65, 2.2);
-                const projectSide = (s: 1 | -1): { x: number; y: number } => {
-                  const candX = nx + s * ry * slideAmt;
-                  const candY = ny - s * rx * slideAmt;
-                  const cdx = candX - rp.x;
-                  const cdy = candY - rp.y;
-                  const cLen = Math.hypot(cdx, cdy);
-                  if (cLen > 1e-6) {
-                    return { x: rp.x + (cdx / cLen) * targetDist, y: rp.y + (cdy / cLen) * targetDist };
-                  }
-                  return { x: nx, y: ny };
-                };
-                const primary = projectSide(side);
-                if (!isCircleOverlappingSolid(state.map, primary.x, primary.y, player.radius, solidPropBoxes)) {
-                  nx = primary.x;
-                  ny = primary.y;
-                } else {
-                  const alt = projectSide((side === 1 ? -1 : 1) as 1 | -1);
-                  if (!isCircleOverlappingSolid(state.map, alt.x, alt.y, player.radius, solidPropBoxes)) {
-                    nx = alt.x;
-                    ny = alt.y;
+            if (slideAmt > 1e-4) {
+              const primary = trySlideJointly(contactX, contactY, tanX * slideAmt, tanY * slideAmt);
+              finalX = primary.x;
+              finalY = primary.y;
+              slideHitX = primary.hitX;
+              slideHitY = primary.hitY;
+
+              // Only try opposite tangent when genuinely near head-on so corner-assist never oscillates
+              // backward into a wall-barrel wedge while still escaping head-on deadlocks beside a wall.
+              if (intoDot > 0.35 && Math.abs(cross) < 0.18) {
+                const primaryMovedSq =
+                  (primary.x - contactX) * (primary.x - contactX) +
+                  (primary.y - contactY) * (primary.y - contactY);
+                const altAmt = Math.max(assistSlide, Math.min(stepLen * 0.65, 2.2));
+                if (primaryMovedSq < altAmt * 0.5 * (altAmt * 0.5)) {
+                  const alt = trySlideJointly(contactX, contactY, -tanX * altAmt, -tanY * altAmt);
+                  const altMovedSq =
+                    (alt.x - contactX) * (alt.x - contactX) +
+                    (alt.y - contactY) * (alt.y - contactY);
+                  if (altMovedSq > primaryMovedSq + 1e-4) {
+                    finalX = alt.x;
+                    finalY = alt.y;
+                    slideHitX = alt.hitX;
+                    slideHitY = alt.hitY;
                   }
                 }
               }
             }
           }
-          if (!passHit) break;
-        }
 
-        if (hitRoundProp) {
-          const clamped = moveCircleWithSlide(
-            state.map,
-            player.x,
-            player.y,
-            nx - player.x,
-            ny - player.y,
-            player.radius,
-            solidPropBoxes,
-          );
+          // Final defensive invariant: never commit a position inside any active round prop
+          if (overlapsAnyRoundProp(finalX, finalY)) {
+            finalX = overlapsAnyRoundProp(contactX, contactY) ? startX : contactX;
+            finalY = overlapsAnyRoundProp(contactX, contactY) ? startY : contactY;
+          }
+
+          const hitXFlag = approachHitX || slideHitX;
+          const hitYFlag = approachHitY || slideHitY;
           mv = {
-            x: clamped.x,
-            y: clamped.y,
-            hitX: mv.hitX || clamped.hitX,
-            hitY: mv.hitY || clamped.hitY,
-            hitWall: mv.hitWall || clamped.hitWall,
+            x: finalX,
+            y: finalY,
+            hitX: hitXFlag,
+            hitY: hitYFlag,
+            hitWall: hitXFlag || hitYFlag,
           };
         }
       }

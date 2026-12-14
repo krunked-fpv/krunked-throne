@@ -145,7 +145,7 @@ describe('portal transition timing & suction carryover', () => {
     expect(formatPortalAreaCallout('1-1', 'Desert', 1)).toBe('L1 1-1 DESERT');
   });
 
-  it('carries dropped weapons (normal/cursed/golden), ammo, medkits, and rads onto walkable tiles with scatter & 12-tick weapon grace', () => {
+  it('carries dropped weapons (normal/cursed/golden), ammo, medkits, and rads onto walkable tiles with scatter & 12-tick weapon/pickup grace', () => {
     const state = createRunState({ mutant: 'fish', seed: 912345 });
     state.player.godMode = true;
     clearChamber(state);
@@ -210,7 +210,9 @@ describe('portal transition timing & suction carryover', () => {
     expect(smallRad?.value).toBe(1);
     expect(bigRad?.value).toBe(10);
 
-    // Every arrived item must spawn on guaranteed walkable floor within 1–2.5 tiles and have outward scatter + grace!
+    // Every arrived item must spawn on guaranteed walkable floor within 1–2.5 tiles and have outward scatter + 12-tick grace!
+    expect(PORTAL_CARRYOVER_WEAPON_GRACE_TICKS).toBe(12);
+    expect(PORTAL_CARRYOVER_PICKUP_GRACE_TICKS).toBe(12);
     assertAllPickupsWalkableAndFinite(state, 0.9, 2.55);
     for (const w of weapons) {
       expect(w.pickupGraceTicks).toBe(PORTAL_CARRYOVER_WEAPON_GRACE_TICKS);
@@ -223,30 +225,60 @@ describe('portal transition timing & suction carryover', () => {
       }
     }
 
-    // Record initial positions to verify outward pop-out scatter & 12-tick weapon pickup grace delay
+    // Record initial positions to verify outward pop-out scatter & 12-tick pickup grace for BOTH weapons and non-weapon pickups
     const initialShotgunPos = { x: shotgun!.x, y: shotgun!.y };
     const heldBefore = state.player.weapons[0]!.weaponId;
+    state.player.hp = Math.max(1, state.player.maxHp - 4);
+    const hpBeforeGrace = state.player.hp;
+    const shellsBeforeGrace = state.player.ammo.shell;
+    const radsBeforeGrace = state.player.rads;
 
-    // Move player directly onto the carried shotgun and mash [E] during all 12 grace ticks — MUST NOT overwrite held gun!
+    // Move player directly onto the carried shotgun, ammo, medkit, and rad during all 12 grace ticks:
+    // MUST NOT overwrite held gun and MUST NOT prematurely auto-collect ammo, medkits, or rads!
     for (let t = 0; t < PORTAL_CARRYOVER_WEAPON_GRACE_TICKS; t++) {
+      // Keep non-weapon pickups overlapping the player during grace to prove grace blocks collection for all 12 ticks
+      shellsAmmo!.x = shotgun!.x;
+      shellsAmmo!.y = shotgun!.y;
+      medkit!.x = shotgun!.x;
+      medkit!.y = shotgun!.y;
+      smallRad!.x = shotgun!.x;
+      smallRad!.y = shotgun!.y;
       state.player.x = shotgun!.x;
       state.player.y = shotgun!.y;
       stepSimulation(state, makeInput({ pickupPressed: true }));
       expect(state.player.weapons[0]!.weaponId).toBe(heldBefore);
       expect(state.player.weapons[1]).toBeNull();
+      expect(state.player.ammo.shell).toBe(shellsBeforeGrace);
+      expect(state.player.hp).toBe(hpBeforeGrace);
+      expect(state.player.rads).toBe(radsBeforeGrace);
+      expect(state.pickups).toContain(shellsAmmo);
+      expect(state.pickups).toContain(medkit);
+      expect(state.pickups).toContain(smallRad);
     }
     expect(shotgun!.pickupGraceTicks).toBe(0);
+    expect(shellsAmmo!.pickupGraceTicks).toBe(0);
+    expect(medkit!.pickupGraceTicks).toBe(0);
+    expect(smallRad!.pickupGraceTicks).toBe(0);
 
     // Verify scatter moved the weapon onto walkable floor (never inside walls)
     const movedDist = Math.hypot(shotgun!.x - initialShotgunPos.x, shotgun!.y - initialShotgunPos.y);
     expect(movedDist).toBeGreaterThan(2);
     expect(isWorldSolid(state.map, shotgun!.x, shotgun!.y)).toBe(false);
 
-    // On tick 13 (after grace expires), pressing [E] picks up the carried shotgun cleanly!
+    // On tick 13 (after 12-tick grace expires), overlapping collects ammo/medkit/rad and pressing [E] picks up the shotgun!
+    shellsAmmo!.x = shotgun!.x;
+    shellsAmmo!.y = shotgun!.y;
+    medkit!.x = shotgun!.x;
+    medkit!.y = shotgun!.y;
+    smallRad!.x = shotgun!.x;
+    smallRad!.y = shotgun!.y;
     state.player.x = shotgun!.x;
     state.player.y = shotgun!.y;
     stepSimulation(state, makeInput({ pickupPressed: true }));
     expect(state.player.weapons[1]?.weaponId ?? state.player.weapons[0]?.weaponId).toBe('shotgun');
+    expect(state.player.ammo.shell).toBeGreaterThan(shellsBeforeGrace);
+    expect(state.player.hp).toBeGreaterThan(hpBeforeGrace);
+    expect(state.player.rads).toBeGreaterThan(radsBeforeGrace);
   });
 
   it('pops unopened chests pulled into the portal core into carryover without vacuuming distant rad canisters, and enforces safety caps', () => {

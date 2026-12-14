@@ -198,6 +198,176 @@ describe('Playtest Suite V3 Wave 1 Regressions', () => {
     expect(state.player.x - startX).toBeGreaterThan(28);
   });
 
+  it('Audit Seal [round-prop wall clamp]: player moving along a flat wall never penetrates or passes through a wall-adjacent solid barrel, pinched pair, or Fish roll', () => {
+    const propR = Math.max(4, 8 * 0.72); // 5.76
+    const expectedMinDist = 5 + propR; // 10.76
+
+    // 1. Static geometry & multi-tick flat-wall squeeze across impassable offsets (including oy = +7/+8 where
+    //    the old post-clamp moveCircleWithSlide left the player at ~8.93px inside the 10.76px collision radius).
+    for (const offsetFromWallPlayerY of [3, 5, 7, 8]) {
+      const runWallSqueeze = () => {
+        const state = createRunState({ mutant: 'fish', seed: 1966 + offsetFromWallPlayerY });
+        state.enemies = [];
+        state.props = [];
+        state.projectiles = [];
+        clearChamber(state, 5);
+
+        const pt = worldToTile(state.player.x, state.player.y, TILE_SIZE);
+        for (let dx = -4; dx <= 4; dx++) {
+          setTile(state.map, pt.tx + dx, pt.ty + 1, TileType.Wall);
+        }
+        const wallTopY = (pt.ty + 1) * TILE_SIZE;
+        const wallFlushY = wallTopY - state.player.radius; // 5px north of solid south wall
+        const barrelX = state.player.x + 12;
+        const barrelY = wallFlushY - offsetFromWallPlayerY;
+        const barrel = addRoundProp(state, 'barrel', barrelX, barrelY, 8);
+
+        // Place player flush against the south wall just outside the barrel's solid radius
+        state.player.x = barrelX - Math.sqrt(expectedMinDist * expectedMinDist - offsetFromWallPlayerY * offsetFromWallPlayerY) - 0.8;
+        state.player.y = wallFlushY;
+        state.player.vx = 4;
+        state.player.vy = 0;
+
+        let minDistObserved = Infinity;
+        for (let t = 0; t < 30; t++) {
+          stepSimulation(
+            state,
+            makeInput({
+              moveX: 1,
+              moveY: 0,
+              aimWorldX: barrelX + 60,
+              aimWorldY: wallFlushY,
+            }),
+          );
+          expect(isCircleOverlappingSolid(state.map, state.player.x, state.player.y, state.player.radius)).toBe(false);
+          const d = Math.hypot(state.player.x - barrel.x, state.player.y - barrel.y);
+          if (d < minDistObserved) minDistObserved = d;
+          expect(d).toBeGreaterThanOrEqual(expectedMinDist - 1e-3);
+          // Impassable south gap (< 10px between barrel and south wall): player must NEVER pass through/under the barrel!
+          if (state.player.y > barrel.y) {
+            expect(state.player.x).toBeLessThan(barrel.x);
+          }
+        }
+
+        return { minDistObserved, x: state.player.x, y: state.player.y, hash: hashSimState(state) };
+      };
+
+      const a = runWallSqueeze();
+      const b = runWallSqueeze();
+      expect(a.hash).toBe(b.hash);
+      expect(a.minDistObserved).toBeGreaterThanOrEqual(expectedMinDist - 1e-3);
+    }
+
+    // 2. High-speed Fish roll along a flat wall into a wall-adjacent barrel never tunnels or penetrates
+    {
+      const state = createRunState({ mutant: 'fish', seed: 2026 });
+      state.enemies = [];
+      state.props = [];
+      state.projectiles = [];
+      clearChamber(state, 5);
+      const pt = worldToTile(state.player.x, state.player.y, TILE_SIZE);
+      for (let dx = -4; dx <= 4; dx++) {
+        setTile(state.map, pt.tx + dx, pt.ty + 1, TileType.Wall);
+      }
+      const wallFlushY = (pt.ty + 1) * TILE_SIZE - state.player.radius;
+      const barrel = addRoundProp(state, 'barrel', state.player.x + 12, wallFlushY - 7, 8);
+      state.player.x = barrel.x - 10;
+      state.player.y = wallFlushY;
+
+      for (let t = 0; t < 20; t++) {
+        stepSimulation(
+          state,
+          makeInput({
+            moveX: 1,
+            moveY: 0,
+            activePressed: t === 0,
+            activeHeld: t === 0,
+            aimWorldX: barrel.x + 60,
+            aimWorldY: wallFlushY,
+          }),
+        );
+        expect(isCircleOverlappingSolid(state.map, state.player.x, state.player.y, state.player.radius)).toBe(false);
+        const d = Math.hypot(state.player.x - barrel.x, state.player.y - barrel.y);
+        expect(d).toBeGreaterThanOrEqual(expectedMinDist - 1e-3);
+        expect(state.player.x).toBeLessThan(barrel.x);
+      }
+    }
+
+    // 3. Two adjacent round barrels with an impassable gap (< 10px) block movement cleanly without overlap bypass
+    {
+      const state = createRunState({ mutant: 'fish', seed: 2027 });
+      state.enemies = [];
+      state.props = [];
+      state.projectiles = [];
+      clearChamber(state, 5);
+      const startX = state.player.x;
+      const startY = state.player.y;
+      // Centers 18px apart with propR=5.76 -> surface gap = 6.48px < 10px player diameter
+      const topBarrel = addRoundProp(state, 'barrel', startX + 16, startY - 9, 8);
+      const botBarrel = addRoundProp(state, 'barrel', startX + 16, startY + 9, 8);
+
+      for (let t = 0; t < 30; t++) {
+        stepSimulation(state, makeInput({ moveX: 1, moveY: 0, aimWorldX: startX + 60, aimWorldY: startY }));
+        expect(isCircleOverlappingSolid(state.map, state.player.x, state.player.y, state.player.radius)).toBe(false);
+        expect(Math.hypot(state.player.x - topBarrel.x, state.player.y - topBarrel.y)).toBeGreaterThanOrEqual(
+          expectedMinDist - 1e-3,
+        );
+        expect(Math.hypot(state.player.x - botBarrel.x, state.player.y - botBarrel.y)).toBeGreaterThanOrEqual(
+          expectedMinDist - 1e-3,
+        );
+        expect(state.player.x).toBeLessThan(topBarrel.x);
+      }
+    }
+
+    // 4. 1-tile-wide corridor completely blocked by a centered barrel: player stops cleanly without clipping walls or passing through
+    {
+      const state = createRunState({ mutant: 'fish', seed: 2028 });
+      state.enemies = [];
+      state.props = [];
+      state.projectiles = [];
+      clearChamber(state, 5);
+      const pt = worldToTile(state.player.x, state.player.y, TILE_SIZE);
+      for (let dx = -4; dx <= 4; dx++) {
+        setTile(state.map, pt.tx + dx, pt.ty - 1, TileType.Wall);
+        setTile(state.map, pt.tx + dx, pt.ty + 1, TileType.Wall);
+      }
+      const barrel = addRoundProp(state, 'barrel', state.player.x + 14, state.player.y, 8);
+      for (let t = 0; t < 30; t++) {
+        stepSimulation(state, makeInput({ moveX: 1, moveY: 0, aimWorldX: barrel.x + 60, aimWorldY: barrel.y }));
+        expect(isCircleOverlappingSolid(state.map, state.player.x, state.player.y, state.player.radius)).toBe(false);
+        expect(Math.hypot(state.player.x - barrel.x, state.player.y - barrel.y)).toBeGreaterThanOrEqual(
+          expectedMinDist - 1e-3,
+        );
+        expect(state.player.x).toBeLessThan(barrel.x);
+      }
+    }
+
+    // 5. Head-on barrel flush beside a south wall with open floor to the north still smoothly clears via open north side
+    {
+      const state = createRunState({ mutant: 'fish', seed: 2029 });
+      state.enemies = [];
+      state.props = [];
+      state.projectiles = [];
+      clearChamber(state, 5);
+      const pt = worldToTile(state.player.x, state.player.y, TILE_SIZE);
+      for (let dx = -4; dx <= 4; dx++) {
+        setTile(state.map, pt.tx + dx, pt.ty + 1, TileType.Wall);
+      }
+      const wallFlushY = (pt.ty + 1) * TILE_SIZE - state.player.radius;
+      const startX = state.player.x;
+      state.player.y = wallFlushY;
+      const barrel = addRoundProp(state, 'barrel', startX + 13, wallFlushY, 8);
+      for (let t = 0; t < 28; t++) {
+        stepSimulation(state, makeInput({ moveX: 1, moveY: 0, aimWorldX: startX + 60, aimWorldY: wallFlushY }));
+        expect(isCircleOverlappingSolid(state.map, state.player.x, state.player.y, state.player.radius)).toBe(false);
+        expect(Math.hypot(state.player.x - barrel.x, state.player.y - barrel.y)).toBeGreaterThanOrEqual(
+          expectedMinDist - 1e-3,
+        );
+      }
+      expect(state.player.x - startX).toBeGreaterThan(28);
+    }
+  });
+
   it('P1 [seed 1077 class]: clears mid-burst weapon state across portal/area transitions so Grenade Rifle never auto-fires in arrival spawn alcove', () => {
     const state = createRunState({ mutant: 'rogue', seed: 1077 });
     givePlayerWeapon(state, 'grenade_rifle', 0);
