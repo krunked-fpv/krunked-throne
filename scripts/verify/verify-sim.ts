@@ -29,6 +29,7 @@ import {
   hashSimState,
   isWalkableTile,
   isWorldSolid,
+  segmentCircleHit,
   setTile,
   tileToWorldCenter,
   worldToTile,
@@ -300,6 +301,24 @@ function getBfsMoveVector(
   return { mx: dx / len, my: dy / len };
 }
 
+function isProtoStatueBlockingShot(
+  state: SimState,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): boolean {
+  for (let i = 0; i < state.props.length; i++) {
+    const prop = state.props[i]!;
+    if (prop.kind !== 'proto_statue' || prop.hp <= 0) continue;
+    // Margin covers bullet radius + spread so the main-campaign soak bot flanks around Proto Statues
+    if (segmentCircleHit(x0, y0, x1, y1, prop.x, prop.y, prop.radius + 8).hit) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // ============================================================================
 // 1. FULL CAMPAIGN PROGRESSION SOAK (1-1 -> 7-3 -> 0-1 -> LOOP 1-1)
 // ============================================================================
@@ -455,8 +474,9 @@ function runCampaignProgressionSoak(): string {
         for (const e of state.enemies) {
           if (e.friendly || e.hp <= 0) continue;
           const dSq = (e.x - state.player.x) ** 2 + (e.y - state.player.y) ** 2;
-          // Prefer damageable targets over airborne invulnerable ones
-          const weighted = e.invulnerable ? dSq + 1_000_000 : dSq;
+          // Prefer damageable targets over airborne invulnerable ones, and clear shots over Proto Statue-occluded foes
+          const statueBlocked = isProtoStatueBlockingShot(state, state.player.x, state.player.y, e.x, e.y);
+          const weighted = (e.invulnerable ? dSq + 1_000_000 : dSq) + (statueBlocked ? 250_000 : 0);
           if (weighted < bestDistSq) {
             bestDistSq = weighted;
             bestEnemy = e;
@@ -475,7 +495,8 @@ function runCampaignProgressionSoak(): string {
           combatStandOff = bestEnemy.isBoss ? 105 : 80;
           const dist = Math.hypot(bestEnemy.x - state.player.x, bestEnemy.y - state.player.y);
           const los = hasLineOfSight(state.map, state.player.x, state.player.y, bestEnemy.x, bestEnemy.y);
-          shouldFire = !bestEnemy.invulnerable && dist < 210 && (los || dist < 44);
+          const statueBlocked = isProtoStatueBlockingShot(state, state.player.x, state.player.y, bestEnemy.x, bestEnemy.y);
+          shouldFire = !bestEnemy.invulnerable && !statueBlocked && dist < 210 && (los || dist < 44);
         }
       }
 
@@ -515,9 +536,19 @@ function runCampaignProgressionSoak(): string {
 
       // If blocked by a solid destructible prop (e.g. car/pillar) while pursuing a combat goal or open portal, fire ahead to clear path
       if (stallTicks > 14 && (hasCombatGoal || (state.portal.active && !state.portal.entered))) {
-        aimX = state.player.x + moveX * 48;
-        aimY = state.player.y + moveY * 48;
-        shouldFire = true;
+        const stallAimX = state.player.x + moveX * 48;
+        const stallAimY = state.player.y + moveY * 48;
+        if (isProtoStatueBlockingShot(state, state.player.x, state.player.y, stallAimX, stallAimY)) {
+          const side = totalTicks % 60 < 30 ? 1 : -1;
+          const sx = -moveY * side;
+          const sy = moveX * side;
+          moveX = sx;
+          moveY = sy;
+        } else {
+          aimX = stallAimX;
+          aimY = stallAimY;
+          shouldFire = true;
+        }
       }
 
       stepSimulation(
