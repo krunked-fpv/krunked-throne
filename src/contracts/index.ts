@@ -1218,6 +1218,198 @@ export interface PlaytestTelemetry {
   playtestDrawerOpen?: boolean;
 }
 
+export interface KrunkedQaClearance {
+  readonly n: number;
+  readonly ne: number;
+  readonly e: number;
+  readonly se: number;
+  readonly s: number;
+  readonly sw: number;
+  readonly w: number;
+  readonly nw: number;
+}
+
+export interface KrunkedQaPlayer {
+  readonly x: number;
+  readonly y: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly aim: number;
+  readonly aimAngle: number;
+  readonly level: number;
+  readonly rads: number;
+  readonly radsToNextLevel: number;
+  readonly mutant: MutantId;
+  readonly skin: 'a' | 'b';
+  readonly alive: boolean;
+  readonly activeSlot: 0 | 1;
+  readonly weapons: readonly [string, string | null];
+  readonly ammo: Readonly<Record<AmmoType, number>>;
+  readonly ammoMax: Readonly<Record<AmmoType, number>>;
+  readonly activeReady: boolean;
+  readonly activeCooldown: number;
+  readonly mutations: readonly MutationId[];
+  readonly ultra: UltraId | null;
+  readonly clearance: Readonly<KrunkedQaClearance>;
+}
+
+export interface KrunkedQaEnemy {
+  readonly id: number;
+  readonly defId: string;
+  readonly bossId: BossId | null;
+  readonly x: number;
+  readonly y: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly radius: number;
+  readonly aiState: string;
+  readonly isBoss: boolean;
+  readonly friendly: boolean;
+  readonly elevated: boolean;
+  readonly invulnerable: boolean;
+}
+
+export interface KrunkedQaProjectile {
+  readonly id: number;
+  readonly kind: ProjectileKind;
+  readonly team: 'player' | 'enemy';
+  readonly x: number;
+  readonly y: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly radius: number;
+  readonly damage: number;
+  readonly canHitPlayer: boolean;
+}
+
+export interface KrunkedQaHazard {
+  readonly id: number;
+  readonly kind: PropKind;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly hp: number;
+}
+
+export interface KrunkedQaPickup {
+  readonly id: number;
+  readonly kind: PickupKind;
+  readonly x: number;
+  readonly y: number;
+  readonly value: number;
+  readonly weaponId: string | null;
+  readonly ammoType: AmmoType | null;
+  readonly cursed: boolean;
+  readonly golden: boolean;
+  readonly pickupGraceTicks: number;
+}
+
+export interface KrunkedQaChest {
+  readonly id: number;
+  readonly kind: PropKind;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly opened: boolean;
+  readonly mimic: boolean;
+  readonly cursed: boolean;
+}
+
+export interface KrunkedQaObjective {
+  readonly id: string;
+  readonly kind: string;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly active: boolean;
+}
+
+export type KrunkedQaPortalPhase = 'closed' | 'open' | 'pulling' | 'warping';
+
+export interface KrunkedQaPortal {
+  readonly active: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly phase: KrunkedQaPortalPhase;
+  readonly targetArea: AreaCode;
+  readonly entered: boolean;
+  readonly enterTicks: number;
+  readonly transitionTicks: number;
+}
+
+export interface KrunkedQaBoss {
+  readonly id: BossId;
+  readonly name: string;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly aiState: string | null;
+  readonly introTicks: number;
+  readonly defeated: boolean;
+  readonly x: number | null;
+  readonly y: number | null;
+}
+
+export interface KrunkedQaButton {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly centerX: number;
+  readonly centerY: number;
+  readonly trackX?: number;
+  readonly trackW?: number;
+}
+
+export interface KrunkedQaCamera {
+  readonly x: number;
+  readonly y: number;
+  readonly viewLeft: number;
+  readonly viewTop: number;
+  readonly logicalWidth: number;
+  readonly logicalHeight: number;
+}
+
+export interface KrunkedQaState {
+  readonly mode: 'steam' | 'fallback';
+  readonly assetMode: 'steam' | 'fallback';
+  readonly screen: GameScreen;
+  readonly phase: SimPhase;
+  readonly area: AreaCode;
+  readonly biome: BiomeId;
+  readonly loop: number;
+  readonly seed: number;
+  readonly tick: number;
+  readonly godMode: boolean;
+  readonly renderFps: number;
+  readonly targetFps: TargetFps;
+  readonly simHz: number;
+  readonly inputMode: InputDeviceMode;
+  readonly musicMode: MusicMode;
+  readonly widescreen: boolean;
+  readonly playtestDrawerOpen: boolean;
+  readonly touchOverlayVisible: boolean;
+  readonly consoleErrors: readonly string[];
+  readonly stats: Readonly<RunStats>;
+  readonly camera: Readonly<KrunkedQaCamera>;
+  readonly player: Readonly<KrunkedQaPlayer>;
+  readonly enemies: readonly Readonly<KrunkedQaEnemy>[];
+  readonly projectiles: readonly Readonly<KrunkedQaProjectile>[];
+  readonly hazards: readonly Readonly<KrunkedQaHazard>[];
+  readonly pickups: readonly Readonly<KrunkedQaPickup>[];
+  readonly chests: readonly Readonly<KrunkedQaChest>[];
+  readonly objectives: readonly Readonly<KrunkedQaObjective>[];
+  readonly portal: Readonly<KrunkedQaPortal>;
+  readonly boss: Readonly<KrunkedQaBoss> | null;
+  readonly pendingMutations: readonly MutationId[];
+  readonly pendingUltras: readonly UltraId[];
+  readonly interactiveButtons: readonly Readonly<KrunkedQaButton>[];
+}
+
 export interface KrunkedQaTelemetry {
   readonly screen: GameScreen;
   readonly area: AreaCode;
@@ -1231,6 +1423,7 @@ export interface KrunkedQaTelemetry {
   readonly targetFps: TargetFps;
   readonly inputMode: InputDeviceMode;
   readonly consoleErrors: readonly string[];
+  readonly getState: () => Readonly<KrunkedQaState>;
 }
 
 export interface RenderMotionSample {

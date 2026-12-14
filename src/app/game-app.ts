@@ -76,6 +76,7 @@ import {
 import { BSKIN_UNLOCK_HINTS, MUTANT_UNLOCK_HINTS } from '@/ui/menus';
 import { createGameDataProvider } from './data-adapter';
 import { DevPlaytestOverlay } from './debug-overlay';
+import { createReadOnlyQaBridge } from './qa-telemetry';
 
 const CORE_12_MUTANTS: readonly MutantId[] = [
   'fish',
@@ -594,26 +595,33 @@ export class GameApp {
       window.addEventListener('gamepadconnected', this.boundUnlock);
       const bridge = this.createDebugBridge();
       window.__NT_DEBUG__ = bridge;
+      const qaBridge = createReadOnlyQaBridge(() => {
+        const t = bridge.getTelemetry();
+        const cam = this.renderer.getCamera();
+        const viewOrigin = cam.getStableViewOrigin();
+        const logicalSize = this.renderer.getLogicalSize();
+        const save = this.saveManager.getData();
+        return {
+          telemetry: t,
+          simState: this.simState,
+          lastRunSeed: this.lastRunSeed,
+          musicMode: save.audio.musicMode,
+          widescreen: save.render.widescreen,
+          camera: {
+            x: cam.x,
+            y: cam.y,
+            viewLeft: viewOrigin.left,
+            viewTop: viewOrigin.top,
+            logicalWidth: logicalSize.width,
+            logicalHeight: logicalSize.height,
+          },
+          hitRegions: this.menus.getHitRegions(),
+        };
+      });
       Object.defineProperty(window, '__KRUNKED_QA__', {
         configurable: true,
         enumerable: true,
-        get: (): Readonly<KrunkedQaTelemetry> => {
-          const t = bridge.getTelemetry();
-          return Object.freeze({
-            screen: t.screen,
-            area: t.areaCode,
-            seed: t.seed ?? this.lastRunSeed,
-            hp: t.hp,
-            maxHp: t.maxHp,
-            x: t.playerX,
-            y: t.playerY,
-            enemiesAlive: t.enemiesAlive,
-            renderFps: t.fps,
-            targetFps: t.targetFps,
-            inputMode: t.inputMode ?? 'kbm',
-            consoleErrors: Object.freeze([...t.consoleErrors]),
-          });
-        },
+        get: (): Readonly<KrunkedQaTelemetry> => qaBridge,
       });
       this.devOverlay = new DevPlaytestOverlay(bridge, {
         onVisibilityChange: (open) => this.handlePlaytestDrawerVisibility(open),
