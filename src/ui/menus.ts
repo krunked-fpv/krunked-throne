@@ -2080,6 +2080,87 @@ export function computePauseLayout(width: number): PauseLayoutMetrics {
   };
 }
 
+export interface PausePortraitRect {
+  left: number;
+  top: number;
+  drawW: number;
+  drawH: number;
+  scale: number;
+  isCompactFramed: boolean;
+  clipTop: number;
+  clipHeight: number;
+}
+
+/**
+ * Top Y edge of the bottom-left Pause MENU/RETRY diagonal ink wedge & brush streaks
+ * (relative to canvas height: `footH (16) + leftPeak (64) + streakRise (10) = 90`).
+ */
+export const PAUSE_MENU_INK_TOP_OFFSET = 90;
+
+/**
+ * Computes the Pause overlay mutant portrait bounds across 4:3 & 16:9 viewports.
+ * Compact framed portraits (Built-In 96x80 comic busts, `srcH <= 92`) sit cleanly in the
+ * unobstructed left band ABOVE the bottom-left MENU/RETRY ink slash (`y = portTopY .. height - 92`),
+ * while tall Steam cutout busts (`srcH > 92`) keep their authentic bottom-anchored framing.
+ */
+export function computePausePortraitRect(
+  width: number,
+  height: number,
+  srcW: number,
+  srcH: number,
+): PausePortraitRect {
+  const pauseLayout = computePauseLayout(width);
+  const portZoneW = pauseLayout.portZoneW;
+  const portTopY = pauseLayout.portTopY;
+  const safeSrcW = Math.max(1, srcW);
+  const safeSrcH = Math.max(1, srcH);
+  const isCompactFramed = safeSrcH <= 92;
+
+  if (isCompactFramed) {
+    const safeBotY = Math.max(portTopY + 16, height - PAUSE_MENU_INK_TOP_OFFSET - 2);
+    const availH = Math.max(16, safeBotY - portTopY);
+    const scale = Math.max(
+      1,
+      Math.min(Math.floor(portZoneW / safeSrcW), Math.floor(availH / safeSrcH)),
+    );
+    const drawW = safeSrcW * scale;
+    const drawH = safeSrcH * scale;
+    const left = Math.max(
+      4,
+      Math.min(Math.max(4, portZoneW - drawW - 2), Math.round((portZoneW - drawW) * 0.28)),
+    );
+    const top = Math.max(portTopY + 2, Math.round(portTopY + (availH - drawH) * 0.45));
+    return {
+      left,
+      top,
+      drawW,
+      drawH,
+      scale,
+      isCompactFramed: true,
+      clipTop: portTopY,
+      clipHeight: availH,
+    };
+  }
+
+  const portBotY = height - 22;
+  const portAvailH = Math.max(16, portBotY - portTopY);
+  const scale = Math.min(1, portZoneW / safeSrcW, portAvailH / safeSrcH);
+  const drawW = safeSrcW * scale;
+  const drawH = safeSrcH * scale;
+  const left = Math.max(0, Math.round((portZoneW - drawW) * 0.25));
+  const top = Math.max(portTopY, Math.round(portBotY - drawH + 4));
+  return {
+    left,
+    top,
+    drawW,
+    drawH,
+    scale,
+    isCompactFramed: false,
+    clipTop: portTopY,
+    clipHeight: portAvailH,
+  };
+}
+
 /**
  * Title logo intro frame: reveals frames 0..6 then clamps permanently on frame 7
  * (preserved for backwards-compatible exports).
@@ -5080,7 +5161,6 @@ export class MenuSystem {
     mctx: MenuRenderContext,
   ): void {
     const { width, height, simState, save, timeSec } = mctx;
-    const isWide = width >= 380;
     const pauseLayout = computePauseLayout(width);
 
     // 1. Uniformly dimmed frozen gameplay directly visible underneath (exact match to 21_paused.png!)
@@ -5106,39 +5186,41 @@ export class MenuSystem {
     const portraitFrame = resolvedPort.frame;
     const portZoneW = pauseLayout.portZoneW;
     const portTopY = pauseLayout.portTopY;
-    const portBotY = height - 22;
-    const portAvailH = Math.max(16, portBotY - portTopY);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, portTopY, portZoneW, portAvailH);
-    ctx.clip();
     let drewBigPort = false;
     if (portDef && this.sprites.hasSprite(portSpriteName)) {
       const fIdx = Math.max(0, Math.min(portDef.frames.length - 1, portraitFrame));
       const fRect = portDef.frames[fIdx];
       const srcH = fRect?.targetH ?? portDef.height;
       const srcW = fRect?.targetW ?? portDef.width;
-      const scale =
-        srcH <= 92
-          ? Math.max(1, Math.min(isWide ? 2 : 1, Math.floor(portZoneW / Math.max(1, srcW))))
-          : Math.min(1, portZoneW / Math.max(1, srcW), portAvailH / Math.max(1, srcH));
-      const drawW = srcW * scale;
-      const drawH = srcH * scale;
-      const left = Math.max(0, Math.round((portZoneW - drawW) * 0.25));
-      const top = Math.max(portTopY, Math.round(portBotY - drawH + 4));
-      const drawX = Math.round(left - Math.round((fRect?.targetX ?? 0) - portDef.originX) * scale);
-      const drawY = Math.round(top - Math.round((fRect?.targetY ?? 0) - portDef.originY) * scale);
+      const rect = computePausePortraitRect(width, height, srcW, srcH);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, rect.clipTop, portZoneW, rect.clipHeight);
+      ctx.clip();
+      if (rect.isCompactFramed) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+        ctx.fillRect(rect.left + 2, rect.top + 2, rect.drawW, rect.drawH);
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(rect.left - 1, rect.top - 1, rect.drawW + 2, rect.drawH + 2);
+      }
+      const drawX = Math.round(rect.left - Math.round((fRect?.targetX ?? 0) - portDef.originX) * rect.scale);
+      const drawY = Math.round(rect.top - Math.round((fRect?.targetY ?? 0) - portDef.originY) * rect.scale);
       drewBigPort = this.sprites.draw(ctx, portSpriteName, drawX, drawY, {
         frame: fIdx,
-        scaleX: scale,
-        scaleY: scale,
+        scaleX: rect.scale,
+        scaleY: rect.scale,
         pixelSnap: true,
       });
+      ctx.restore();
     }
     if (!drewBigPort) {
-      this.drawSpriteIntegerCentered(ctx, mutant.sprites.idle, 0, 8, 70, 72, 72, { allow2x: true });
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, portTopY, portZoneW, Math.max(16, height - PAUSE_MENU_INK_TOP_OFFSET - 2 - portTopY));
+      ctx.clip();
+      this.drawSpriteIntegerCentered(ctx, mutant.sprites.idle, 0, 8, 56, 72, 72, { allow2x: true });
+      ctx.restore();
     }
-    ctx.restore();
 
     // 4. Organic angled diagonal spiky corner ink-splats OVER portrait base (leaving CENTER arena visible!)
     drawPauseCornerInkSplats(ctx, width, height, 'bottom');

@@ -48,6 +48,7 @@ export {
   HudRenderer,
   PORTAL_INDICATOR_PAD_TOP,
   computeAmmoIconFrame,
+  computeBuiltinBossIntroLayout,
   computeHudTimerPosition,
   computePortalGeneratingPercent,
   computeUltraIconFrame,
@@ -56,13 +57,17 @@ export {
   resolveBossDisplayName,
   resolveHealthFillFrame,
   resolvePortalIndicatorStyle,
+  type BuiltinBossIntroLayout,
   type HudRenderContext,
 } from './hud';
 
 export {
   MenuSystem,
   OPAQUE_MENU_BACKDROP,
+  PAUSE_MENU_INK_TOP_OFFSET,
   computeCampfireDetailsLayout,
+  computePauseLayout,
+  computePausePortraitRect,
   computePortraitFrame,
   computeTitleLogoFrame,
   cycleTargetFps,
@@ -75,5 +80,7 @@ export {
   type MenuAction,
   type MenuRenderContext,
   type OptionsTab,
+  type PauseLayoutMetrics,
+  type PausePortraitRect,
   type UiSfxName,
 } from './menus';

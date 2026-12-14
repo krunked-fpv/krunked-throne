@@ -23,9 +23,15 @@ import {
   setTile,
   worldToTile,
 } from '@/sim/core';
-import { createRunState } from '@/sim/entities';
-import { givePlayerWeapon } from '@/sim/progression';
-import { computeHudTimerPosition } from '@/ui';
+import { createRunState, getPropVisualHalfExtents, hasPropVisualWallClearance } from '@/sim/entities';
+import { evaluateChestWallClearance, givePlayerWeapon } from '@/sim/progression';
+import {
+  PAUSE_MENU_INK_TOP_OFFSET,
+  computeBuiltinBossIntroLayout,
+  computeHudTimerPosition,
+  computePauseLayout,
+  computePausePortraitRect,
+} from '@/ui';
 
 function makeInput(overrides: Partial<InputFrame> = {}): InputFrame {
   return {
@@ -405,8 +411,8 @@ describe('Playtest Suite V3 Wave 1 Regressions', () => {
     expect(state.player.hp).toBe(hp0);
   });
 
-  it('Layer 3 Visual [mobile-touch]: shifts HUD run timer left of the bottom-right USE button in touch mode with zero overlap on 4:3 and 16:9', () => {
-    const timerW = 46; // "00:00.00" right-aligned fntM1 width + 1px outline cushion
+  it('Layer 3 Visual [flow-mobile-touch]: centers HUD run timer in the safe bottom-center lane between MOVE and AIM joysticks with zero overlap on 4:3 and 16:9', () => {
+    const timerW = 46; // "00:00.00" fntM1 width + 1px outline cushion
     const timerH = 8;
 
     for (const width of [LOGICAL_WIDTH_4_3, LOGICAL_WIDTH_16_9]) {
@@ -414,21 +420,29 @@ describe('Playtest Suite V3 Wave 1 Regressions', () => {
       expect(computeHudTimerPosition(width, LOGICAL_HEIGHT, 'kbm')).toEqual({
         x: width - 4,
         y: LOGICAL_HEIGHT - 10,
+        align: 'right',
       });
       expect(computeHudTimerPosition(width, LOGICAL_HEIGHT, 'gamepad')).toEqual({
         x: width - 4,
         y: LOGICAL_HEIGHT - 10,
+        align: 'right',
       });
 
-      // Touch mode shifts timer cleanly left of USE button with zero overlap against all 4 triggers & sticks
+      // Touch mode centers timer cleanly between MOVE and AIM joysticks, well clear of all triggers & rings
       const touchPos = computeHudTimerPosition(width, LOGICAL_HEIGHT, 'touch');
+      expect(touchPos).toEqual({
+        x: Math.round(width * 0.5),
+        y: LOGICAL_HEIGHT - 10,
+        align: 'center',
+      });
       const timerBox = {
-        x0: touchPos.x - timerW,
+        x0: touchPos.x - Math.ceil(timerW * 0.5),
         y0: touchPos.y,
-        x1: touchPos.x,
+        x1: touchPos.x + Math.ceil(timerW * 0.5),
         y1: touchPos.y + timerH,
       };
       expect(timerBox.x0).toBeGreaterThanOrEqual(4);
+      expect(timerBox.x1).toBeLessThanOrEqual(width - 4);
 
       const triggers = computeTouchTriggerRects(width, LOGICAL_HEIGHT);
       for (const trig of triggers) {
@@ -438,8 +452,10 @@ describe('Playtest Suite V3 Wave 1 Regressions', () => {
       }
 
       const homes = computeTouchStickHomes(width, LOGICAL_HEIGHT);
+      const minHorizGap = width >= 380 ? 90 : 50;
+      expect(timerBox.x0 - (homes.move.x + homes.move.radius)).toBeGreaterThanOrEqual(minHorizGap);
+      expect(homes.aim.x - homes.aim.radius - timerBox.x1).toBeGreaterThanOrEqual(minHorizGap);
       for (const stick of [homes.move, homes.aim]) {
-        // Timer lies strictly below resting thumbstick circles
         expect(timerBox.y0).toBeGreaterThan(stick.y + stick.radius);
       }
     }
@@ -528,5 +544,178 @@ describe('Playtest Suite V3 Wave 1 Regressions', () => {
     const pauseSpy = makeSpyCtx();
     renderer.renderWorld(pauseSpy.ctx, state, settings, 1, undefined, 'kbm', 'generic', true);
     expect(pauseSpy.fills).not.toContain('rgba(10, 8, 16, 0.88)');
+  });
+
+  it('P1 [zone-early & boss-early]: keeps Desert/Scrapyard/Frozen props, chests, cars, and wide enemies (Salamander/Scorpion) strictly clear of 2.5D wall clipping', () => {
+    const seeds = [1001, 20261125, 4242, 7777, 9001, 1337, 3030, 8888];
+    const areas = ['1-1', '1-3', '3-1', '3-3', '5-1'] as const;
+    const chestKinds = new Set<PropKind>(['weapon_chest', 'big_weapon_chest', 'ammo_chest', 'rad_canister']);
+    const ambientKinds = new Set<PropKind>(['cactus', 'bone_pile', 'car', 'barrel', 'tires', 'snowman']);
+
+    for (const seed of seeds) {
+      for (const area of areas) {
+        const state = createRunState({ mutant: 'fish', seed });
+        if (area !== '1-1') {
+          warpToArea(state, area, 0);
+        }
+
+        // 1. Every ambient biome prop (cacti, bone piles, cars, barrels, tires, snowmen) has full visual wall clearance
+        for (const prop of state.props) {
+          if (ambientKinds.has(prop.kind)) {
+            const { halfW, halfH } = getPropVisualHalfExtents(prop.kind, prop.radius);
+            expect(
+              hasPropVisualWallClearance(state.map, prop.x, prop.y, halfW, halfH),
+              `seed=${seed} area=${area} prop=${prop.kind}@(${prop.x.toFixed(1)},${prop.y.toFixed(1)}) must clear 2.5D walls`,
+            ).toBe(true);
+          }
+
+          // 2. Every level chest & rad canister clears south wall overhang and west/east wall edges
+          if (chestKinds.has(prop.kind)) {
+            const { tx, ty } = worldToTile(prop.x, prop.y, TILE_SIZE);
+            expect(
+              evaluateChestWallClearance(state.map, tx, ty),
+              `seed=${seed} area=${area} chest=${prop.kind}@tile(${tx},${ty}) must not clip south/side walls`,
+            ).toBeGreaterThanOrEqual(1);
+          }
+        }
+
+        // 3. Every spawned wide enemy (e.g. Salamander r=9 on 3-3, Scorpion r=9 on 1-1/1-3) spawns completely outside walls
+        for (const enemy of state.enemies) {
+          if (enemy.isBoss || enemy.elevated) continue;
+          expect(
+            isCircleOverlappingSolid(state.map, enemy.x, enemy.y, enemy.radius),
+            `seed=${seed} area=${area} enemy=${enemy.defId}(r=${enemy.radius})@(${enemy.x.toFixed(1)},${enemy.y.toFixed(1)}) must not overlap walls`,
+          ).toBe(false);
+        }
+      }
+    }
+
+    // Determinism check across twin 3-3 Scrapyard spawns
+    const a = createRunState({ mutant: 'fish', seed: 3030 });
+    warpToArea(a, '3-3', 0);
+    const b = createRunState({ mutant: 'fish', seed: 3030 });
+    warpToArea(b, '3-3', 0);
+    expect(hashSimState(a)).toBe(hashSimState(b));
+  });
+
+  it('P1 [flow-f9-pause-retry]: frames Built-In Pause mutant portraits cleanly above the bottom-left MENU ink slash on 4:3 and 16:9', () => {
+    const menuInkTopY = LOGICAL_HEIGHT - PAUSE_MENU_INK_TOP_OFFSET;
+    for (const width of [LOGICAL_WIDTH_4_3, LOGICAL_WIDTH_16_9]) {
+      const layout = computePauseLayout(width);
+      // Built-In 96x80 framed portrait
+      const builtInRect = computePausePortraitRect(width, LOGICAL_HEIGHT, 96, 80);
+      expect(builtInRect.isCompactFramed).toBe(true);
+      expect(builtInRect.scale).toBe(1);
+      expect(builtInRect.drawW).toBe(96);
+      expect(builtInRect.drawH).toBe(80);
+      expect(builtInRect.top).toBeGreaterThanOrEqual(layout.portTopY);
+      expect(builtInRect.top + builtInRect.drawH).toBeLessThan(menuInkTopY);
+      expect(builtInRect.left).toBeGreaterThanOrEqual(4);
+      expect(builtInRect.left + builtInRect.drawW).toBeLessThanOrEqual(layout.portZoneW);
+
+      // Steam tall cutout bust preserves bottom-anchored framing
+      const steamRect = computePausePortraitRect(width, LOGICAL_HEIGHT, 160, 180);
+      expect(steamRect.isCompactFramed).toBe(false);
+      expect(steamRect.top).toBeGreaterThanOrEqual(layout.portTopY);
+    }
+  });
+
+  it('P2 [boss-mid]: keeps Built-In Boss Intro splash title & ink splat strictly inside viewport across all slide-in ticks (45..1) and hides Lil Hunter while await_drop', () => {
+    const bossTitleWidths = [156, 132, 118, 96, 72]; // includes wide "THE KRUNKED THRONE" (156px)
+    for (const width of [LOGICAL_WIDTH_4_3, LOGICAL_WIDTH_16_9]) {
+      for (const titleW of bossTitleWidths) {
+        for (let tick = 1; tick <= 45; tick++) {
+          const l = computeBuiltinBossIntroLayout(width, tick, titleW, true);
+          const clampedW = Math.min(titleW, l.textMaxW);
+          const halfW = Math.ceil(clampedW * 0.5);
+          expect(l.bandX, `w=${width} tick=${tick} bandX`).toBeGreaterThanOrEqual(8);
+          expect(l.bandX - l.splatPadX, `w=${width} tick=${tick} splat left edge`).toBeGreaterThanOrEqual(0);
+          expect(l.textCenterX - halfW, `w=${width} tick=${tick} titleW=${titleW} left clip`).toBeGreaterThanOrEqual(8);
+          expect(l.textCenterX + halfW, `w=${width} tick=${tick} titleW=${titleW} right clip`).toBeLessThanOrEqual(width - 8);
+        }
+      }
+    }
+
+    // Lil' Hunter must not render frozen over Frozen City roof tiles while in pre-drop `await_drop` state
+    const bundle = createFallbackBundle();
+    for (const page of bundle.manifest.textures) {
+      bundle.textures.set(page.id, { width: page.width, height: page.height } as unknown as HTMLCanvasElement);
+    }
+    const renderer = new GameRenderer(bundle);
+    const state = createRunState({ mutant: 'fish', seed: 5301 });
+    warpToArea(state, '5-3', 0);
+    const lh = state.enemies.find((e) => e.bossId === 'lil_hunter')!;
+    expect(lh.aiState).toBe('await_drop');
+    // Put Lil' Hunter smack in camera range so he WOULD draw if not guarded
+    renderer.getCamera().snapTo(state.player.x, state.player.y);
+    lh.x = state.player.x;
+    lh.y = state.player.y + 40;
+    lh.prevX = lh.x;
+    lh.prevY = lh.y;
+
+    const drawnSprites: string[] = [];
+    const spritesObj = (renderer as unknown as { sprites: { draw: (...args: unknown[]) => boolean } }).sprites;
+    const origDraw = spritesObj.draw.bind(spritesObj);
+    spritesObj.draw = (...args: unknown[]): boolean => {
+      drawnSprites.push(String(args[1] ?? ''));
+      return origDraw(...args);
+    };
+
+    const noop = () => {};
+    const noopCtx = {
+      canvas: { width: LOGICAL_WIDTH_16_9, height: LOGICAL_HEIGHT },
+      imageSmoothingEnabled: false,
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      globalAlpha: 1,
+      globalCompositeOperation: 'source-over',
+      save: noop,
+      restore: noop,
+      setTransform: noop,
+      translate: noop,
+      rotate: noop,
+      scale: noop,
+      beginPath: noop,
+      closePath: noop,
+      moveTo: noop,
+      lineTo: noop,
+      arc: noop,
+      ellipse: noop,
+      rect: noop,
+      fill: noop,
+      stroke: noop,
+      fillRect: noop,
+      strokeRect: noop,
+      clearRect: noop,
+      clip: noop,
+      setLineDash: noop,
+      drawImage: noop,
+      fillText: noop,
+      measureText: (t: string) => ({ width: t.length * 6 }),
+      createLinearGradient: () => ({ addColorStop: noop }),
+      createRadialGradient: () => ({ addColorStop: noop }),
+    } as unknown as CanvasRenderingContext2D;
+
+    const settings = {
+      widescreen: true,
+      targetFps: DEFAULT_TARGET_FPS,
+      classic30Fps: false,
+      screenShakeScale: 0,
+      crosshairStyle: 0,
+      showFps: false,
+      pixelSnap: true,
+    };
+
+    renderer.renderWorld(noopCtx, state, settings, 1);
+    expect(drawnSprites.some((s) => s.startsWith('sprLilHunter'))).toBe(false);
+
+    // Once Lil' Hunter starts dropping in (`arrive_slam`), he renders cleanly
+    drawnSprites.length = 0;
+    lh.aiState = 'arrive_slam';
+    lh.elevZ = 48;
+    lh.y = state.player.y + 40;
+    lh.prevY = lh.y;
+    renderer.renderWorld(noopCtx, state, settings, 1);
+    expect(drawnSprites.some((s) => s.startsWith('sprLilHunter'))).toBe(true);
   });
 });

@@ -126,18 +126,78 @@ export function isBossIntroSplashActive(state: SimState): boolean {
 }
 
 /**
- * Computes right-aligned anchor coordinates for the MM:SS.cc gameplay run timer.
- * In `touch` mode, shifts left of the bottom-right `USE` edge trigger (`x = width - 30..width - 4`)
- * so the timer stays cleanly legible with zero overlap on both 4:3 and 16:9 mobile viewports.
+ * Computes anchor coordinates and alignment for the MM:SS.cc gameplay run timer.
+ * In `touch` mode, centers cleanly in the unobstructed bottom-center lane between the
+ * left MOVE stick (`x <= 92`) and right AIM stick (`x >= width - 94`) so it never overlaps
+ * or crowds either joystick ring or the `ACT`/`USE` edge triggers on 4:3 or 16:9 mobile viewports.
  */
 export function computeHudTimerPosition(
   width: number,
   height: number,
   inputMode: HudInputDeviceMode = 'kbm',
-): { x: number; y: number } {
+): { x: number; y: number; align: 'left' | 'center' | 'right' } {
+  if (inputMode === 'touch') {
+    return {
+      x: Math.round(width * 0.5),
+      y: height - 10,
+      align: 'center',
+    };
+  }
   return {
-    x: inputMode === 'touch' ? width - 36 : width - 4,
+    x: width - 4,
     y: height - 10,
+    align: 'right',
+  };
+}
+
+export interface BuiltinBossIntroLayout {
+  bandX: number;
+  bandW: number;
+  bandH: number;
+  textCenterX: number;
+  textMaxW: number;
+  bossSprX: number;
+  splatPadX: number;
+}
+
+/**
+ * Computes edge-safe Built-In Boss Intro splash coordinates across all slide-in ticks (45..1)
+ * and both 4:3 (320px) & 16:9 (426px) viewports so wide boss names (e.g. "THE KRUNKED THRONE")
+ * slam in dramatically without ever clipping off the left or right viewport edges.
+ */
+export function computeBuiltinBossIntroLayout(
+  width: number,
+  introTicks: number,
+  measuredTitleWidth: number,
+  hasSubtitle: boolean,
+): BuiltinBossIntroLayout {
+  const anim = computeBossIntroAnimState(introTicks);
+  const bandW = Math.min(Math.round(width * 0.46), 184);
+  const bandH = hasSubtitle ? 48 : 32;
+  const textMaxW = bandW - 12;
+  const settledBandX = width >= 380 ? Math.round(width * 0.08) : 16;
+  const minSafeMargin = 8;
+  const maxSafeSlide = Math.max(0, settledBandX - minSafeMargin);
+  const bandSlide = Math.min(maxSafeSlide, Math.round(anim.slideOffsetX * 0.35));
+  const bandX = settledBandX - bandSlide;
+
+  const clampedTitleW = Math.min(Math.max(0, measuredTitleWidth), textMaxW);
+  const halfTitle = Math.ceil(clampedTitleW * 0.5);
+  const rawCenterX = bandX + Math.floor(bandW * 0.5);
+  const textCenterX = Math.max(
+    minSafeMargin + halfTitle,
+    Math.min(width - minSafeMargin - halfTitle, rawCenterX),
+  );
+  const bossSprX = Math.round(width * 0.78) + Math.round(anim.slideOffsetX * 0.35);
+  const splatPadX = Math.max(8, Math.min(18, bandX - 2));
+  return {
+    bandX,
+    bandW,
+    bandH,
+    textCenterX,
+    textMaxW,
+    bossSprX,
+    splatPadX,
   };
 }
 
@@ -1498,7 +1558,7 @@ export class HudRenderer {
     const timeStr = formatRunTimer(state.stats.timeTicks);
     const pos = computeHudTimerPosition(width, height, inputMode);
     this.fonts.draw(ctx, timeStr, pos.x, pos.y, 'fntM1', {
-      align: 'right',
+      align: pos.align,
       color: '#ffffff',
       outline: true,
     });
@@ -1792,7 +1852,18 @@ export class HudRenderer {
       ctx.fillRect(lx, ly, lw, 2);
     }
 
-    const bossSprX = Math.round(width * 0.78) - Math.round(slideOffsetX * 0.35);
+    const nameLargeW = this.fonts.measure(bossDisplayName, 'fntL').width;
+    const nameMedW = this.fonts.measure(bossDisplayName, 'fntM1').width;
+    const preliminaryBandW = Math.min(Math.round(width * 0.46), 184);
+    const nameFitsLarge = nameLargeW <= preliminaryBandW - 14;
+    const introLayout = computeBuiltinBossIntroLayout(
+      width,
+      boss.introTicks,
+      nameFitsLarge ? nameLargeW : nameMedW,
+      Boolean(bossSubtitle),
+    );
+
+    const bossSprX = introLayout.bossSprX;
     const bossSprY = midY + 2;
     const dRad = 52;
     ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
@@ -1811,15 +1882,15 @@ export class HudRenderer {
     }
 
     // Draw nameplate brush-splat BEFORE the boss portrait so right brush tails tuck cleanly behind the boss
-    const bandW = Math.min(Math.round(width * 0.44), 174);
-    const bandH = bossSubtitle ? 48 : 32;
-    const bandX = Math.round(width * 0.05) - slideOffsetX;
+    const bandW = introLayout.bandW;
+    const bandH = introLayout.bandH;
+    const bandX = introLayout.bandX;
     const bandY = midY - Math.floor(bandH * 0.5);
 
     const bossSplatDef = this.sprites.getSprite('sprBossNameSplat');
     const bossSplatRect = bossSplatDef?.frames[Math.min(anim.splatFrame, (bossSplatDef.frames.length || 1) - 1)];
     if (this.sprites.hasSprite('sprBossNameSplat') && bossSplatDef && bossSplatRect && bossSplatRect.targetW > 0 && bossSplatRect.targetH > 0) {
-      const padX = 26;
+      const padX = introLayout.splatPadX;
       const padY = 14;
       const sx = (bandW + padX * 2) / bossSplatRect.targetW;
       const sy = (bandH + padY * 2) / bossSplatRect.targetH;
@@ -1875,11 +1946,10 @@ export class HudRenderer {
       });
     }
 
-    const textCenterX = bandX + Math.floor(bandW * 0.5);
-    const nameFitsLarge = this.fonts.measure(bossDisplayName, 'fntL').width <= bandW - 14;
+    const textCenterX = introLayout.textCenterX;
     this.fonts.draw(ctx, bossDisplayName, textCenterX, nameFitsLarge ? bandY + 6 : bandY + 10, nameFitsLarge ? 'fntL' : 'fntM1', {
       align: 'center',
-      maxWidth: bandW - 12,
+      maxWidth: introLayout.textMaxW,
       color: '#ffffff',
       outline: true,
     });

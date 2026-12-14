@@ -477,8 +477,9 @@ export function findSafeFloorSpot(
       continue;
     }
 
-    // Prefer tiles where circle doesn't clip solid corners (relaxed after 100 tries)
-    if (attempt < 100 && isCircleOverlappingSolid(map, pos.x, pos.y, Math.min(entityRadius, 12))) {
+    // Prefer tiles where circle doesn't clip solid corners (relaxed only near end of tries)
+    const clearCheckR = entityRadius >= 8 ? Math.min(entityRadius + 1, 14) : Math.min(entityRadius, 12);
+    if (attempt < 140 && isCircleOverlappingSolid(map, pos.x, pos.y, clearCheckR)) {
       continue;
     }
 
@@ -507,7 +508,13 @@ export function findSafeFloorSpot(
     }
     if (tooClose) continue;
 
-    const dep = moveCircleWithSlide(map, pos.x, pos.y, 0, 0, Math.min(entityRadius, 6));
+    const depRadius = Math.min(entityRadius, 12);
+    const fullDep = moveCircleWithSlide(map, pos.x, pos.y, 0, 0, depRadius);
+    const dep =
+      !isWorldSolid(map, fullDep.x, fullDep.y) &&
+      !isCircleOverlappingSolid(map, fullDep.x, fullDep.y, depRadius)
+        ? fullDep
+        : moveCircleWithSlide(map, pos.x, pos.y, 0, 0, Math.min(entityRadius, 6));
     const depDx = dep.x - px;
     const depDy = dep.y - py;
     if (
@@ -526,12 +533,16 @@ export function findSafeFloorSpot(
     return pos;
   }
 
-  // Deterministic scan fallback: prefer no-LOS + BFS-safe tiles first, then no-LOS, then any >= minDist, then farthest
+  // Deterministic scan fallback: prefer wall-clear + no-LOS + BFS-safe tiles first, then no-LOS, then any >= minDist, then farthest
   let bestFar: { x: number; y: number } | null = null;
   let bestFarDistSq = -1;
+  const clearBfsNoLosCandidates: Array<{ x: number; y: number }> = [];
   const bfsNoLosCandidates: Array<{ x: number; y: number }> = [];
+  const clearNoLosCandidates: Array<{ x: number; y: number }> = [];
   const noLosCandidates: Array<{ x: number; y: number }> = [];
+  const clearCandidates: Array<{ x: number; y: number }> = [];
   const candidates: Array<{ x: number; y: number }> = [];
+  const scanClearR = Math.min(entityRadius, 12);
 
   for (let ty = 2; ty < map.height - 2; ty++) {
     for (let tx = 2; tx < map.width - 2; tx++) {
@@ -545,15 +556,19 @@ export function findSafeFloorSpot(
         bestFar = pos;
       }
       if (dSq >= minDistSq) {
+        const wallClear = !isCircleOverlappingSolid(map, pos.x, pos.y, scanClearR);
         candidates.push(pos);
+        if (wallClear) clearCandidates.push(pos);
         const passesLos =
           !requireNoSpawnLos ||
           dSq >= minWithLosSq ||
           !hasLineOfSight(map, px, py, pos.x, pos.y);
         if (passesLos) {
           noLosCandidates.push(pos);
+          if (wallClear) clearNoLosCandidates.push(pos);
           if (!bfs || minBfs <= 0 || bfs[ty * map.width + tx]! >= minBfs) {
             bfsNoLosCandidates.push(pos);
+            if (wallClear) clearBfsNoLosCandidates.push(pos);
           }
         }
       }
@@ -561,13 +576,23 @@ export function findSafeFloorSpot(
   }
 
   const chosenList =
-    bfsNoLosCandidates.length > 0
-      ? bfsNoLosCandidates
-      : noLosCandidates.length > 0
-        ? noLosCandidates
-        : candidates;
+    clearBfsNoLosCandidates.length > 0
+      ? clearBfsNoLosCandidates
+      : bfsNoLosCandidates.length > 0
+        ? bfsNoLosCandidates
+        : clearNoLosCandidates.length > 0
+          ? clearNoLosCandidates
+          : noLosCandidates.length > 0
+            ? noLosCandidates
+            : clearCandidates.length > 0
+              ? clearCandidates
+              : candidates;
   if (chosenList.length > 0) {
     const picked = rng.pick(chosenList);
+    const fullDep = moveCircleWithSlide(map, picked.x, picked.y, 0, 0, scanClearR);
+    if (!isWorldSolid(map, fullDep.x, fullDep.y) && !isCircleOverlappingSolid(map, fullDep.x, fullDep.y, scanClearR)) {
+      return { x: fullDep.x, y: fullDep.y };
+    }
     const dep = moveCircleWithSlide(map, picked.x, picked.y, 0, 0, Math.min(entityRadius, 6));
     return isWorldSolid(map, dep.x, dep.y) ? picked : { x: dep.x, y: dep.y };
   }
@@ -589,20 +614,56 @@ function ensureSafeEntityPosition(
   radius: number,
   carveIfTight: boolean,
 ): { x: number; y: number } {
+  const map = state.map;
+  const ts = map.tileSize || TILE_SIZE;
   const clamped = clampToMapInterior(state, x, y);
-  let safe = findNearestFloor(state.map, clamped.x, clamped.y, 24);
+  let safe = findNearestFloor(map, clamped.x, clamped.y, 24);
 
-  if (carveIfTight && isCircleOverlappingSolid(state.map, safe.x, safe.y, radius)) {
-    carveCircle(state.map, safe.x, safe.y, radius + 4, true);
+  if (carveIfTight && isCircleOverlappingSolid(map, safe.x, safe.y, radius)) {
+    carveCircle(map, safe.x, safe.y, radius + 4, true);
   }
 
-  const dep = moveCircleWithSlide(state.map, safe.x, safe.y, 0, 0, Math.min(radius, 7.5));
-  if (!isWorldSolid(state.map, dep.x, dep.y)) {
-    safe = { x: dep.x, y: dep.y };
+  // Wide non-carving enemies (e.g. Salamander r=9, Scorpion r=9, Big Rat r=11) must never spawn
+  // wedged inside a 1-tile corner overlapping walls; search expanding nearby floor rings first.
+  if (!carveIfTight && isCircleOverlappingSolid(map, safe.x, safe.y, radius)) {
+    const origin = worldToTile(safe.x, safe.y, ts);
+    let bestClear: { x: number; y: number } | null = null;
+    let bestDistSq = Infinity;
+    for (let ring = 1; ring <= 6 && !bestClear; ring++) {
+      for (let dy = -ring; dy <= ring; dy++) {
+        for (let dx = -ring; dx <= ring; dx++) {
+          if (Math.abs(dx) !== ring && Math.abs(dy) !== ring) continue;
+          const tx = origin.tx + dx;
+          const ty = origin.ty + dy;
+          if (tx < 2 || ty < 2 || tx >= map.width - 2 || ty >= map.height - 2) continue;
+          if (!isWalkableTile(getTile(map, tx, ty))) continue;
+          const cand = tileToWorldCenter(tx, ty, ts);
+          if (isCircleOverlappingSolid(map, cand.x, cand.y, radius)) continue;
+          const dSq = (cand.x - clamped.x) ** 2 + (cand.y - clamped.y) ** 2;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestClear = cand;
+          }
+        }
+      }
+    }
+    if (bestClear) {
+      safe = bestClear;
+    }
   }
 
-  if (isWorldSolid(state.map, safe.x, safe.y)) {
-    safe = findNearestFloor(state.map, safe.x, safe.y, 24);
+  const fullDep = moveCircleWithSlide(map, safe.x, safe.y, 0, 0, radius);
+  if (!isWorldSolid(map, fullDep.x, fullDep.y) && !isCircleOverlappingSolid(map, fullDep.x, fullDep.y, radius)) {
+    safe = { x: fullDep.x, y: fullDep.y };
+  } else {
+    const dep = moveCircleWithSlide(map, safe.x, safe.y, 0, 0, Math.min(radius, 7.5));
+    if (!isWorldSolid(map, dep.x, dep.y)) {
+      safe = { x: dep.x, y: dep.y };
+    }
+  }
+
+  if (isWorldSolid(map, safe.x, safe.y)) {
+    safe = findNearestFloor(map, safe.x, safe.y, 24);
   }
   return safe;
 }
@@ -1071,7 +1132,9 @@ export function spawnIdpdWave(
       defRadius,
       false,
     );
-    if (requireNoTick0Los && !isSpotSafeFromSpawn(state, chosenSpot.x, chosenSpot.y)) {
+    const spotHasWallOverlap = isCircleOverlappingSolid(state.map, chosenSpot.x, chosenSpot.y, defRadius);
+    const spotUnsafeFromSpawn = requireNoTick0Los && !isSpotSafeFromSpawn(state, chosenSpot.x, chosenSpot.y);
+    if (spotUnsafeFromSpawn || spotHasWallOverlap) {
       let foundSafe: { x: number; y: number } | null = null;
       for (let k = 1; k <= 8; k++) {
         const tryAng = baseAngle + (k / 8) * Math.PI * 2;
@@ -1082,15 +1145,29 @@ export function spawnIdpdWave(
           defRadius,
           false,
         );
-        if (isSpotSafeFromSpawn(state, cand.x, cand.y)) {
+        const spawnOk = !requireNoTick0Los || isSpotSafeFromSpawn(state, cand.x, cand.y);
+        if (spawnOk && !isCircleOverlappingSolid(state.map, cand.x, cand.y, defRadius)) {
           foundSafe = cand;
           break;
         }
       }
-      if (!foundSafe && isSpotSafeFromSpawn(state, baseSpot.x, baseSpot.y)) {
+      if (
+        !foundSafe &&
+        (!requireNoTick0Los || isSpotSafeFromSpawn(state, baseSpot.x, baseSpot.y)) &&
+        !isCircleOverlappingSolid(state.map, baseSpot.x, baseSpot.y, defRadius)
+      ) {
         foundSafe = baseSpot;
       }
-      chosenSpot = foundSafe ?? findSafeFloorSpot(state, rng, MIN_SPAWN_NO_LOS_DIST, defRadius, 14, true);
+      chosenSpot =
+        foundSafe ??
+        findSafeFloorSpot(
+          state,
+          rng,
+          MIN_SPAWN_NO_LOS_DIST,
+          defRadius,
+          14,
+          requireNoTick0Los,
+        );
     }
     const unit = createEnemyEntity(state, defId, chosenSpot.x, chosenSpot.y, rng, {
       isBossSummon: opts.isBossSummon,
@@ -1163,19 +1240,95 @@ function isPropSpotClear(
   return true;
 }
 
-function findOpenPropSpot(
+/**
+ * Returns visual sprite half-extents `(halfW, halfH)` for a prop kind so placement
+ * guarantees zero horizontal wall clipping and zero 2.5D south-wall overhang slicing.
+ */
+export function getPropVisualHalfExtents(kind: PropKind, radius: number = 8): { halfW: number; halfH: number } {
+  switch (kind) {
+    case 'car':
+      return { halfW: 14, halfH: 9 };
+    case 'big_weapon_chest':
+    case 'proto_statue':
+      return { halfW: 12, halfH: 10 };
+    case 'rad_canister':
+    case 'idpd_canister':
+    case 'rad_maggot_canister':
+      return { halfW: 9, halfH: 10 };
+    case 'weapon_chest':
+    case 'ammo_chest':
+    case 'health_chest':
+    case 'pizza_chest':
+    case 'proto_chest':
+      return { halfW: 9, halfH: 8 };
+    case 'cactus':
+    case 'bone_pile':
+    case 'jungle_bush':
+    case 'water_plant':
+    case 'torch':
+      return { halfW: 8, halfH: 9 };
+    default: {
+      const ext = Math.max(9, Math.min(14, Math.ceil(radius)));
+      return { halfW: ext, halfH: ext };
+    }
+  }
+}
+
+/**
+ * Checks whether a prop centered at `(x, y)` with sprite half-extents `(halfW, halfH)`
+ * sits strictly clear of all surrounding solid walls AND clear of any south wall's 8px
+ * upward 2.5D roof overhang cap (which otherwise slices the lower half of the prop).
+ */
+export function hasPropVisualWallClearance(
+  map: WorldMap,
+  x: number,
+  y: number,
+  halfW: number,
+  halfH: number,
+): boolean {
+  const ts = map.tileSize || TILE_SIZE;
+  const minTx = Math.floor((x - halfW - 1) / ts);
+  const maxTx = Math.floor((x + halfW + 1) / ts);
+  const minTy = Math.floor((y - halfH - 1) / ts);
+  // South wall caps overhang 8px north of `wy * ts` and draw over props whose `y < wy * ts - 3.5`
+  const maxTy = Math.floor((y + halfH + 9) / ts);
+  for (let ty = minTy; ty <= maxTy; ty++) {
+    for (let tx = minTx; tx <= maxTx; tx++) {
+      if (!isWalkableTile(getTile(map, tx, ty))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function findCleanPropSpot(
   state: SimState,
   rng: SeededRng,
   minDistFromPlayer: number,
-  wallClearance: number,
+  kind: PropKind,
+  radius: number,
   avoidExistingMinDist: number,
-): { x: number; y: number } {
+  solidWallClearance: number = 0,
+): { x: number; y: number } | null {
   const map = state.map;
   const ts = map.tileSize || TILE_SIZE;
   const px = state.player.x;
   const py = state.player.y;
   const minDistSq = minDistFromPlayer * minDistFromPlayer;
   const existSq = avoidExistingMinDist * avoidExistingMinDist;
+  const { halfW, halfH } = getPropVisualHalfExtents(kind, radius);
+
+  const checkTooClose = (x: number, y: number): boolean => {
+    if (avoidExistingMinDist <= 0) return false;
+    for (let i = 0; i < state.props.length; i++) {
+      const p = state.props[i]!;
+      const pdx = x - p.x;
+      const pdy = y - p.y;
+      if (pdx * pdx + pdy * pdy < existSq) return true;
+    }
+    return false;
+  };
 
   for (let attempt = 0; attempt < 120; attempt++) {
     const tx = rng.int(2, map.width - 3);
@@ -1185,20 +1338,66 @@ function findOpenPropSpot(
     const dx = pos.x - px;
     const dy = pos.y - py;
     if (dx * dx + dy * dy < minDistSq) continue;
-    if (isCircleOverlappingSolid(map, pos.x, pos.y, wallClearance)) continue;
-    let tooClose = false;
-    for (let i = 0; i < state.props.length; i++) {
-      const p = state.props[i]!;
-      const pdx = pos.x - p.x;
-      const pdy = pos.y - p.y;
-      if (pdx * pdx + pdy * pdy < existSq) {
-        tooClose = true;
-        break;
-      }
-    }
-    if (tooClose) continue;
+    if (!hasPropVisualWallClearance(map, pos.x, pos.y, halfW, halfH)) continue;
+    if (solidWallClearance > 0 && isCircleOverlappingSolid(map, pos.x, pos.y, solidWallClearance)) continue;
+    if (checkTooClose(pos.x, pos.y)) continue;
     return pos;
   }
+
+  // Deterministic scan fallback: never relaxes visual wall clearance!
+  const strictCandidates: Array<{ x: number; y: number }> = [];
+  const relaxedSepCandidates: Array<{ x: number; y: number }> = [];
+  for (let ty = 3; ty < map.height - 3; ty++) {
+    for (let tx = 3; tx < map.width - 3; tx++) {
+      if (!isWalkableTile(getTile(map, tx, ty))) continue;
+      const pos = tileToWorldCenter(tx, ty, ts);
+      const dx = pos.x - px;
+      const dy = pos.y - py;
+      if (dx * dx + dy * dy < minDistSq) continue;
+      if (!hasPropVisualWallClearance(map, pos.x, pos.y, halfW, halfH)) continue;
+      if (solidWallClearance > 0 && isCircleOverlappingSolid(map, pos.x, pos.y, solidWallClearance)) continue;
+      if (!checkTooClose(pos.x, pos.y)) {
+        strictCandidates.push(pos);
+      } else {
+        relaxedSepCandidates.push(pos);
+      }
+    }
+  }
+  if (strictCandidates.length > 0) return rng.pick(strictCandidates);
+  if (relaxedSepCandidates.length > 0) return rng.pick(relaxedSepCandidates);
+  return null;
+}
+
+function findOpenPropSpot(
+  state: SimState,
+  rng: SeededRng,
+  minDistFromPlayer: number,
+  wallClearance: number,
+  avoidExistingMinDist: number,
+  kind: PropKind = 'pillar',
+  radius: number = 9,
+): { x: number; y: number } {
+  const clean = findCleanPropSpot(
+    state,
+    rng,
+    minDistFromPlayer,
+    kind,
+    radius,
+    avoidExistingMinDist,
+    wallClearance,
+  );
+  if (clean) return clean;
+  // Secondary scan relaxing solidWallClearance to visual footprint only
+  const visualOnly = findCleanPropSpot(
+    state,
+    rng,
+    minDistFromPlayer,
+    kind,
+    radius,
+    avoidExistingMinDist,
+    0,
+  );
+  if (visualOnly) return visualOnly;
   return findSafeFloorSpot(
     state,
     rng,
@@ -1222,12 +1421,14 @@ function tryPlacePropNear(
   radius: number,
   solid: boolean,
 ): boolean {
-  for (let attempt = 0; attempt < 14; attempt++) {
+  const { halfW, halfH } = getPropVisualHalfExtents(kind, radius);
+  const wallClearance = solid ? radius + 8 : Math.max(radius, 9);
+  for (let attempt = 0; attempt < 18; attempt++) {
     const ang = rng.range(0, Math.PI * 2);
     const r = rng.range(minRad, maxRad);
     const px = anchorX + Math.cos(ang) * r;
     const py = anchorY + Math.sin(ang) * r;
-    const wallClearance = solid ? radius + 8 : Math.min(radius, 7);
+    if (!hasPropVisualWallClearance(state.map, px, py, halfW, halfH)) continue;
     if (isCircleOverlappingSolid(state.map, px, py, wallClearance)) continue;
     if (!isPropSpotClear(state, px, py, 20, kind)) continue;
     addProp(state, kind, px, py, sprite, hp, radius, solid);
@@ -1537,7 +1738,8 @@ function spawnBiomeProps(
 
   if (areaCode === '0-1') {
     for (let i = 0; i < 4; i++) {
-      const pos = findSafeFloorSpot(state, rng, 84, 8, 28, false);
+      const pos = findCleanPropSpot(state, rng, 84, 'bone_pile', 7, 28);
+      if (!pos) continue;
       addProp(state, 'bone_pile', pos.x, pos.y, 'sprBonePileIdle', 8, 7, false);
     }
     return;
@@ -1606,7 +1808,9 @@ function spawnBiomeProps(
       }
     }
     if (goldCount === 0) {
-      const pos = findSafeFloorSpot(state, rng, 72, 8, 20, false);
+      const pos =
+        findCleanPropSpot(state, rng, 72, 'weapon_chest', 8, 20) ??
+        findSafeFloorSpot(state, rng, 72, 8, 20, false);
       addProp(state, 'weapon_chest', pos.x, pos.y, 'sprGoldChest', 999, 8, false, {
         openSprite: 'sprGoldChestOpen',
       });
@@ -1641,14 +1845,18 @@ function spawnBiomeProps(
     }
     // Authentic NT Cursed Crystal Caves: guarantee Large Cursed Weapon Chest (3 cursed weapons at diff+5) + Cursed Chest!
     if (!hasBigCursed) {
-      const pos = findSafeFloorSpot(state, rng, 76, 10, 22, false);
+      const pos =
+        findCleanPropSpot(state, rng, 76, 'big_weapon_chest', 10, 22) ??
+        findSafeFloorSpot(state, rng, 76, 10, 22, false);
       addProp(state, 'big_weapon_chest', pos.x, pos.y, 'sprCursedChestBig', 999, 10, false, {
         openSprite: 'sprCursedChestBigOpen',
         cursed: true,
       });
     }
     if (cursedSmallCount === 0) {
-      const pos = findSafeFloorSpot(state, rng, 72, 8, 20, false);
+      const pos =
+        findCleanPropSpot(state, rng, 72, 'weapon_chest', 8, 20) ??
+        findSafeFloorSpot(state, rng, 72, 8, 20, false);
       addProp(state, 'weapon_chest', pos.x, pos.y, 'sprCursedChest', 999, 8, false, {
         openSprite: 'sprCursedChestOpen',
         cursed: true,
@@ -1666,7 +1874,9 @@ function spawnBiomeProps(
       sprite: 'sprPizzaSewerDecal',
     });
     for (let i = 0; i < 2; i++) {
-      const pos = findSafeFloorSpot(state, rng, 64, 8, 24, false);
+      const pos =
+        findCleanPropSpot(state, rng, 64, 'pizza_chest', 8, 24) ??
+        findSafeFloorSpot(state, rng, 64, 8, 24, false);
       addProp(
         state,
         'pizza_chest',
@@ -1743,14 +1953,19 @@ function spawnBiomeProps(
   // Secret exit triggers:
   // - 2-1 Sewers: Sewer Manhole grate -> hit with explosion to open Pizza Sewers (2-?)
   if (areaCode === '2-1') {
-    const manholePos = findSafeFloorSpot(state, rng, 96, 10, 32, false);
+    const manholePos =
+      findCleanPropSpot(state, rng, 96, 'bone_pile', 10, 32, 10) ??
+      findSafeFloorSpot(state, rng, 96, 10, 32, false);
     const manhole = addProp(state, 'bone_pile', manholePos.x, manholePos.y, 'sprPizzaEntrance', 999, 10, false);
     rt.pizzaManholePropId = manhole.id;
   }
 
   // - 3-1 Scrapyard: Golden Car -> repair with Screwdriver family, then press E to enter Y.V.'s Mansion (3-?)
   if (areaCode === '3-1') {
-    const carPos = findSafeFloorSpot(state, rng, 96, 11, 32, false);
+    const carPos =
+      findCleanPropSpot(state, rng, 96, 'car', 11, 32, 18) ??
+      findCleanPropSpot(state, rng, 96, 'car', 11, 32, 0) ??
+      findSafeFloorSpot(state, rng, 96, 11, 32, false);
     const venusCar = addProp(state, 'car', carPos.x, carPos.y, 'sprVenusCar', 30, 11, true);
     rt.venusCarPropId = venusCar.id;
     rt.venusCarFixed = false;
@@ -1758,7 +1973,9 @@ function spawnBiomeProps(
 
   // - 5-1 Frozen City: Ice Flower ALWAYS spawns (indestructible; interactable with Last Wish to enter Jungle 5-?)
   if (areaCode === '5-1') {
-    const flowerPos = findSafeFloorSpot(state, rng, 92, 10, 28, false);
+    const flowerPos =
+      findCleanPropSpot(state, rng, 92, 'cactus', 10, 28, 10) ??
+      findSafeFloorSpot(state, rng, 92, 10, 28, false);
     const hasLastWish = state.player.mutations.includes('last_wish');
     const flower = addProp(state, 'cactus', flowerPos.x, flowerPos.y, 'sprIceFlowerIdle', 999999, 10, false, {
       interactPrompt: hasLastWish ? '[E] FEED FLOWER' : undefined,
@@ -1874,8 +2091,11 @@ function spawnBiomeProps(
       const cacti = ['sprCactus', 'sprCactus2', 'sprCactus3'] as const;
       const count = rng.int(4, 7);
       for (let i = 0; i < count; i++) {
-        const pos = findSafeFloorSpot(state, rng, 56, 8, 24, false);
-        if (rng.chance(0.65)) {
+        const isCactus = rng.chance(0.65);
+        const kind: PropKind = isCactus ? 'cactus' : 'bone_pile';
+        const pos = findCleanPropSpot(state, rng, 56, kind, 7, 24);
+        if (!pos) continue;
+        if (isCactus) {
           addProp(state, 'cactus', pos.x, pos.y, rng.pick(cacti), 6, 7, false);
         } else {
           addProp(state, 'bone_pile', pos.x, pos.y, 'sprBonePileIdle', 6, 7, false);
@@ -1885,20 +2105,23 @@ function spawnBiomeProps(
     }
     case 'oasis': {
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 72, 9, 52, false);
-        if (isPropSpotClear(state, pos.x, pos.y, 48, 'water_mine')) {
+        const pos = findCleanPropSpot(state, rng, 72, 'water_mine', 9, 52, 14);
+        if (pos && isPropSpotClear(state, pos.x, pos.y, 48, 'water_mine')) {
           addProp(state, 'water_mine', pos.x, pos.y, 'sprWaterMine', 14, 9, true);
         }
       }
       const plantCount = rng.int(2, 4);
       for (let i = 0; i < plantCount; i++) {
-        const pos = findSafeFloorSpot(state, rng, 56, 8, 22, false);
+        const pos = findCleanPropSpot(state, rng, 56, 'water_plant', 8, 22);
+        if (!pos) continue;
         addProp(state, 'water_plant', pos.x, pos.y, i % 2 === 0 ? 'sprWaterPlant' : 'sprWaterPlant2', 8, 8, false);
       }
       const count = rng.int(3, 5);
       for (let i = 0; i < count; i++) {
-        const pos = findSafeFloorSpot(state, rng, 60, 9, 26, false);
         const roll = rng.next();
+        const kind: PropKind = roll < 0.78 ? 'pillar' : 'barrel';
+        const pos = findCleanPropSpot(state, rng, 60, kind, 9, 26);
+        if (!pos) continue;
         if (roll < 0.45) {
           addProp(state, 'pillar', pos.x, pos.y, 'sprCoral', 12, 9, false);
         } else if (roll < 0.78) {
@@ -1911,17 +2134,22 @@ function spawnBiomeProps(
     }
     case 'sewers': {
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 64, 9, 26, false);
+        const pos = findCleanPropSpot(state, rng, 64, 'sewer_pipe', 9, 26, 14);
+        if (!pos) continue;
         addProp(state, 'sewer_pipe', pos.x, pos.y, 'sprSewerPipe', 14, 9, true);
       }
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 60, 8, 24, false);
+        const pos = findCleanPropSpot(state, rng, 60, 'torch', 7, 24);
+        if (!pos) continue;
         addProp(state, 'torch', pos.x, pos.y, 'sprTorch', 8, 7, false);
       }
       const count = rng.int(2, 4);
       for (let i = 0; i < count; i++) {
-        const pos = findSafeFloorSpot(state, rng, 64, 8, 26, false);
-        if (rng.chance(0.6)) {
+        const isToxic = rng.chance(0.6);
+        const kind: PropKind = isToxic ? 'toxic_barrel' : 'barrel';
+        const pos = findCleanPropSpot(state, rng, 64, kind, 8, 26, 14);
+        if (!pos) continue;
+        if (isToxic) {
           addProp(state, 'toxic_barrel', pos.x, pos.y, 'sprToxicBarrel', 10, 8, true);
         } else {
           addProp(state, 'barrel', pos.x, pos.y, 'sprBarrel', 10, 8, true);
@@ -1932,7 +2160,8 @@ function spawnBiomeProps(
     case 'pizza_sewers': {
       const count = rng.int(4, 6);
       for (let i = 0; i < count; i++) {
-        const pos = findSafeFloorSpot(state, rng, 58, 8, 24, false);
+        const pos = findCleanPropSpot(state, rng, 58, 'bone_pile', 8, 24);
+        if (!pos) continue;
         addProp(state, 'bone_pile', pos.x, pos.y, 'sprPizzaBox', 8, 8, false);
       }
       break;
@@ -1940,21 +2169,24 @@ function spawnBiomeProps(
     case 'scrapyard': {
       const carCount = rng.int(2, 3);
       for (let i = 0; i < carCount; i++) {
-        const pos = findOpenPropSpot(state, rng, 80, 22, 64);
-        if (isPropSpotClear(state, pos.x, pos.y, 64, 'car')) {
+        const pos =
+          findCleanPropSpot(state, rng, 80, 'car', 11, 64, 20) ??
+          findCleanPropSpot(state, rng, 80, 'car', 11, 64, 0);
+        if (pos && isPropSpotClear(state, pos.x, pos.y, 64, 'car')) {
           addProp(state, 'car', pos.x, pos.y, 'sprCarIdle', 22, 11, true);
         }
       }
       const barrelCount = rng.int(2, 3);
       for (let i = 0; i < barrelCount; i++) {
-        const pos = findOpenPropSpot(state, rng, 64, 18, 64);
-        if (isPropSpotClear(state, pos.x, pos.y, 64, 'barrel')) {
+        const pos = findCleanPropSpot(state, rng, 64, 'barrel', 8, 64, 16);
+        if (pos && isPropSpotClear(state, pos.x, pos.y, 64, 'barrel')) {
           addProp(state, 'barrel', pos.x, pos.y, 'sprBarrel', 10, 8, true);
         }
       }
       const tireCount = rng.int(2, 3);
       for (let i = 0; i < tireCount; i++) {
-        const pos = findOpenPropSpot(state, rng, 64, 18, 24);
+        const pos = findCleanPropSpot(state, rng, 64, 'tires', 8, 24, 16);
+        if (!pos) continue;
         addProp(state, 'tires', pos.x, pos.y, 'sprTires', 12, 8, true);
       }
       // 1-3 Wall-adjacent Scrapyard Fire Traps!
@@ -1974,7 +2206,8 @@ function spawnBiomeProps(
     case 'cursed_caves': {
       const count = rng.int(3, 5);
       for (let i = 0; i < count; i++) {
-        const pos = findOpenPropSpot(state, rng, 72, 20, 28);
+        const pos = findCleanPropSpot(state, rng, 72, 'pillar', 9, 28, 18);
+        if (!pos) continue;
         addProp(state, 'pillar', pos.x, pos.y, 'sprCrystalProp', 24, 9, true);
       }
       break;
@@ -1982,19 +2215,24 @@ function spawnBiomeProps(
     case 'frozen_city': {
       const carCount = rng.int(2, 3);
       for (let i = 0; i < carCount; i++) {
-        const pos = findOpenPropSpot(state, rng, 80, 22, 32);
+        const pos =
+          findCleanPropSpot(state, rng, 80, 'car', 11, 32, 20) ??
+          findCleanPropSpot(state, rng, 80, 'car', 11, 32, 0);
+        if (!pos) continue;
         addProp(state, 'car', pos.x, pos.y, 'sprFrozenCar', 24, 11, true);
       }
       // Snowmen concealing Snow Bandits (always safely >= 132px away from player spawn!)
       const snowmenCount = rng.int(2, 3);
       for (let i = 0; i < snowmenCount; i++) {
-        const pos = findOpenPropSpot(state, rng, 132, 20, 28);
+        const pos = findCleanPropSpot(state, rng, 132, 'snowman', 9, 28, 18);
+        if (!pos) continue;
         addProp(state, 'snowman', pos.x, pos.y, 'sprSnowMan', 10, 9, true);
       }
       const citySprites = ['sprStreetLight', 'sprHydrant', 'sprSodaMachine'] as const;
       const propCount = rng.int(3, 5);
       for (let i = 0; i < propCount; i++) {
-        const pos = findOpenPropSpot(state, rng, 72, 20, 26);
+        const pos = findCleanPropSpot(state, rng, 72, 'pillar', 8, 26, 18);
+        if (!pos) continue;
         const spr = rng.pick(citySprites);
         addProp(state, 'pillar', pos.x, pos.y, spr, spr === 'sprSodaMachine' ? 24 : 16, 8, spr !== 'sprHydrant');
       }
@@ -2003,8 +2241,10 @@ function spawnBiomeProps(
     case 'labs': {
       const count = rng.int(4, 6);
       for (let i = 0; i < count; i++) {
-        const pos = findOpenPropSpot(state, rng, 68, 20, 26);
-        if (i === 0 || rng.chance(0.55)) {
+        const isTube = i === 0 || rng.chance(0.55);
+        const pos = findCleanPropSpot(state, rng, 68, isTube ? 'pillar' : 'toxic_barrel', 9, 26, 18);
+        if (!pos) continue;
+        if (isTube) {
           const tubeSpr = i === 0 || rng.chance(0.6) ? 'sprMutantTube' : 'sprTube';
           addProp(state, 'pillar', pos.x, pos.y, tubeSpr, 18, 9, true);
         } else {
@@ -2015,74 +2255,89 @@ function spawnBiomeProps(
     }
     case 'palace': {
       for (let i = 0; i < 2; i++) {
-        const pos = findOpenPropSpot(state, rng, 76, 20, 32);
+        const pos = findCleanPropSpot(state, rng, 76, 'small_generator', 9, 32, 18);
+        if (!pos) continue;
         addProp(state, 'small_generator', pos.x, pos.y, 'sprSmallGenerator', 20, 9, true);
       }
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 68, 8, 24, false);
+        const pos = findCleanPropSpot(state, rng, 68, 'torch', 7, 24);
+        if (!pos) continue;
         addProp(state, 'torch', pos.x, pos.y, 'sprTorch', 10, 7, false);
       }
       const count = rng.int(3, 5);
       for (let i = 0; i < count; i++) {
-        const pos = findOpenPropSpot(state, rng, 76, 20, 28);
+        const pos = findCleanPropSpot(state, rng, 76, 'pillar', 9, 28, 18);
+        if (!pos) continue;
         addProp(state, 'pillar', pos.x, pos.y, 'sprPillar', 36, 9, true);
       }
       break;
     }
     case 'mansion': {
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 80, 11, 32, false);
+        const pos = findCleanPropSpot(state, rng, 80, 'car', 11, 32, 18);
+        if (!pos) continue;
         addProp(state, 'car', pos.x, pos.y, 'sprVenusCar', 28, 11, true);
       }
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 72, 8, 48, false);
+        const pos = findCleanPropSpot(state, rng, 72, 'gold_barrel', 8, 48, 14);
+        if (!pos) continue;
         addProp(state, 'gold_barrel', pos.x, pos.y, 'sprGoldBarrel', 12, 8, true);
       }
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 68, 8, 24, false);
+        const pos = findCleanPropSpot(state, rng, 68, 'chandelier', 8, 24);
+        if (!pos) continue;
         addProp(state, 'chandelier', pos.x, pos.y, 'sprChandelier', 12, 8, false);
       }
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 68, 9, 24, false);
+        const pos = findCleanPropSpot(state, rng, 68, 'pillar', 9, 24, 14);
+        if (!pos) continue;
         addProp(state, 'pillar', pos.x, pos.y, 'sprYVStatue', 28, 9, true);
       }
       for (let i = 0; i < 3; i++) {
-        const pos = findSafeFloorSpot(state, rng, 60, 8, 22, false);
+        const pos = findCleanPropSpot(state, rng, 60, 'bone_pile', 8, 22);
+        if (!pos) continue;
         addProp(state, 'bone_pile', pos.x, pos.y, 'sprMoneyPile', 10, 8, false);
       }
       break;
     }
     case 'jungle': {
       for (let i = 0; i < 3; i++) {
-        const pos = findSafeFloorSpot(state, rng, 72, 9, 26, false);
+        const pos = findCleanPropSpot(state, rng, 72, 'cocoon', 9, 26, 14);
+        if (!pos) continue;
         addProp(state, 'cocoon', pos.x, pos.y, 'sprCocoon', 14, 9, true);
       }
       for (let i = 0; i < 3; i++) {
-        const pos = findSafeFloorSpot(state, rng, 64, 8, 22, false);
+        const pos = findCleanPropSpot(state, rng, 64, 'jungle_bush', 8, 22);
+        if (!pos) continue;
         addProp(state, 'jungle_bush', pos.x, pos.y, 'sprBushIdle', 8, 8, false);
       }
       const count = rng.int(2, 4);
       for (let i = 0; i < count; i++) {
-        const pos = findSafeFloorSpot(state, rng, 68, 9, 24, false);
+        const pos = findCleanPropSpot(state, rng, 68, 'cactus', 9, 24);
+        if (!pos) continue;
         addProp(state, 'cactus', pos.x, pos.y, 'sprBigFlowerIdle', 14, 9, false);
       }
       break;
     }
     case 'hq': {
       for (let i = 0; i < 3; i++) {
-        const pos = findSafeFloorSpot(state, rng, 72, 9, 26, false);
+        const pos = findCleanPropSpot(state, rng, 72, 'server', 9, 26, 14);
+        if (!pos) continue;
         addProp(state, 'server', pos.x, pos.y, 'sprServer', 20, 9, true);
       }
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 68, 8, 24, false);
+        const pos = findCleanPropSpot(state, rng, 68, 'terminal', 8, 24, 14);
+        if (!pos) continue;
         addProp(state, 'terminal', pos.x, pos.y, 'sprTerminal', 16, 8, true);
       }
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 68, 10, 26, false);
+        const pos = findCleanPropSpot(state, rng, 68, 'office_table', 10, 26, 14);
+        if (!pos) continue;
         addProp(state, 'office_table', pos.x, pos.y, i % 2 === 0 ? 'sprTable1' : 'sprTable2', 16, 10, true);
       }
       for (let i = 0; i < 2; i++) {
-        const pos = findSafeFloorSpot(state, rng, 76, 9, 36, false);
+        const pos = findCleanPropSpot(state, rng, 76, 'small_generator', 9, 36, 14);
+        if (!pos) continue;
         addProp(state, 'small_generator', pos.x, pos.y, 'sprSmallGenerator', 20, 9, true);
       }
       break;

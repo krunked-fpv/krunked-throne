@@ -461,6 +461,33 @@ function countHostileEnemies(state: SimState): number {
   return count;
 }
 
+/**
+ * Evaluates visual 2.5D wall clearance for chest/canister placement on walkable tile `(tx, ty)`.
+ * - Returns `0` if tile is non-walkable or borders a south wall (whose 8px upward 2.5D roof
+ *   overhang slices the chest in half), a west/east wall (which clips 18px-wide chests), or
+ *   an SW/SE corner south-cap wall.
+ * - Returns `2` if all 8 surrounding tiles (full 3x3 clearing) are walkable floor.
+ * - Returns `1` if south/west/east + SW/SE are all walkable and only north/NW/NE touches a wall.
+ */
+export function evaluateChestWallClearance(map: WorldMap, tx: number, ty: number): 0 | 1 | 2 {
+  if (tx < 2 || ty < 2 || tx >= map.width - 2 || ty >= map.height - 2) return 0;
+  if (!isWalkableTile(getTile(map, tx, ty))) return 0;
+
+  const westWalk = isWalkableTile(getTile(map, tx - 1, ty));
+  const eastWalk = isWalkableTile(getTile(map, tx + 1, ty));
+  const southWalk = isWalkableTile(getTile(map, tx, ty + 1));
+  const swWalk = isWalkableTile(getTile(map, tx - 1, ty + 1));
+  const seWalk = isWalkableTile(getTile(map, tx + 1, ty + 1));
+  if (!westWalk || !eastWalk || !southWalk || !swWalk || !seWalk) {
+    return 0;
+  }
+
+  const northWalk = isWalkableTile(getTile(map, tx, ty - 1));
+  const nwWalk = isWalkableTile(getTile(map, tx - 1, ty - 1));
+  const neWalk = isWalkableTile(getTile(map, tx + 1, ty - 1));
+  return northWalk && nwWalk && neWalk ? 2 : 1;
+}
+
 function findRiskRewardChestSpot(
   state: SimState,
   avoidX: number,
@@ -474,60 +501,131 @@ function findRiskRewardChestSpot(
   const minDistSq = minDist * minDist;
   const minChestSepSq = 68 * 68;
 
+  const isTooCloseToProp = (x: number, y: number, sepSq: number): boolean => {
+    for (let i = 0; i < state.props.length; i++) {
+      const p = state.props[i]!;
+      const pdx = x - p.x;
+      const pdy = y - p.y;
+      if (pdx * pdx + pdy * pdy < sepSq) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const countOuterRingWalls = (tx: number, ty: number): number => {
+    let walls = 0;
+    if (!isWalkableTile(getTile(map, tx - 2, ty))) walls += 1;
+    if (!isWalkableTile(getTile(map, tx + 2, ty))) walls += 1;
+    if (!isWalkableTile(getTile(map, tx, ty - 2))) walls += 1;
+    if (!isWalkableTile(getTile(map, tx, ty + 2))) walls += 1;
+    return walls;
+  };
+
+  const finalizeChestPos = (tx: number, ty: number, clearance: 0 | 1 | 2): { x: number; y: number } => {
+    const pos = tileToWorldCenter(tx, ty, ts);
+    // When backed directly by a north wall (clearance === 1), nudge +2px south so 20px-tall
+    // rad canisters sit strictly on open floor below the north wall face while staying clear south.
+    if (clearance === 1 && !isWalkableTile(getTile(map, tx, ty - 1))) {
+      return { x: pos.x, y: pos.y + 2 };
+    }
+    return pos;
+  };
+
   let bestFallback: { x: number; y: number } | null = null;
   let bestScore = -1e9;
+  let bestClearance: 0 | 1 | 2 = 0;
 
-  for (let attempt = 0; attempt < 110; attempt++) {
+  for (let attempt = 0; attempt < 140; attempt++) {
     const tx = rng.int(3, map.width - 4);
     const ty = rng.int(3, map.height - 4);
     if (!isWalkableTile(getTile(map, tx, ty))) continue;
-    const pos = tileToWorldCenter(tx, ty, ts);
+    const clearance = evaluateChestWallClearance(map, tx, ty);
+    if (clearance === 0 && attempt < 110) continue;
+
+    const pos = finalizeChestPos(tx, ty, clearance);
     const dx = pos.x - avoidX;
     const dy = pos.y - avoidY;
     const dSq = dx * dx + dy * dy;
     if (dSq < minDistSq) continue;
 
     // Keep chests spread into distinct risk-reward pockets across the level
-    let tooCloseToProp = false;
-    for (let i = 0; i < state.props.length; i++) {
-      const p = state.props[i]!;
-      const pdx = pos.x - p.x;
-      const pdy = pos.y - p.y;
-      if (pdx * pdx + pdy * pdy < minChestSepSq) {
-        tooCloseToProp = true;
-        break;
-      }
-    }
-    if (tooCloseToProp && attempt < 80) continue;
+    const tooCloseToProp = isTooCloseToProp(pos.x, pos.y, minChestSepSq);
+    if (tooCloseToProp && attempt < 100) continue;
 
-    // Count cardinal solid wall neighbors: 1-2 walls = crisp alcove/corner nook (not middle of narrow choke)
-    let wallNeighbors = 0;
-    if (!isWalkableTile(getTile(map, tx - 1, ty))) wallNeighbors += 1;
-    if (!isWalkableTile(getTile(map, tx + 1, ty))) wallNeighbors += 1;
-    if (!isWalkableTile(getTile(map, tx, ty - 1))) wallNeighbors += 1;
-    if (!isWalkableTile(getTile(map, tx, ty + 1))) wallNeighbors += 1;
-
-    // Ideal alcove has 2 or 3 wall neighbors (tucked pocket) or 1 wall (edge of chamber)
+    // Reward outer-ring pocket proximity (walls 2 tiles away) so chests tuck into risk-reward
+    // side pockets & rooms while staying 100% clear of 2.5D south-wall overhangs and side edges.
+    const outerWalls = countOuterRingWalls(tx, ty);
+    const clearanceBonus = clearance === 2 ? 120 : clearance === 1 ? 65 : 0;
     const alcoveBonus = preferAlcove
-      ? wallNeighbors === 2
-        ? 45
-        : wallNeighbors === 3
-          ? 38
-          : wallNeighbors === 1
-            ? 20
+      ? outerWalls === 2
+        ? 36
+        : outerWalls === 3
+          ? 30
+          : outerWalls === 1
+            ? 18
             : 0
-      : wallNeighbors <= 2
-        ? 15
+      : outerWalls <= 2
+        ? 14
         : 0;
     const distScore = Math.min(260, Math.sqrt(dSq)) * 0.18;
-    const score = alcoveBonus + distScore + (tooCloseToProp ? -60 : 0);
+    const score = clearanceBonus + alcoveBonus + distScore + (tooCloseToProp ? -60 : 0);
 
     if (score > bestScore) {
       bestScore = score;
       bestFallback = pos;
+      bestClearance = clearance;
     }
-    if (!tooCloseToProp && (!preferAlcove || wallNeighbors >= 2) && dSq >= minDistSq * 1.15) {
+    if (
+      clearance === 2 &&
+      !tooCloseToProp &&
+      (!preferAlcove || outerWalls >= 1) &&
+      dSq >= minDistSq * 1.15
+    ) {
       return pos;
+    }
+  }
+
+  // Deterministic scan fallback whenever random probing missed a wall-clear tile
+  if (bestClearance < 2) {
+    const tier2Strict: Array<{ x: number; y: number }> = [];
+    const tier2Relaxed: Array<{ x: number; y: number }> = [];
+    const tier1Strict: Array<{ x: number; y: number }> = [];
+    const tier1Relaxed: Array<{ x: number; y: number }> = [];
+
+    for (let ty = 3; ty < map.height - 3; ty++) {
+      for (let tx = 3; tx < map.width - 3; tx++) {
+        const clearance = evaluateChestWallClearance(map, tx, ty);
+        if (clearance === 0) continue;
+        const pos = finalizeChestPos(tx, ty, clearance);
+        const dx = pos.x - avoidX;
+        const dy = pos.y - avoidY;
+        if (dx * dx + dy * dy < minDistSq) continue;
+        const tooClose = isTooCloseToProp(pos.x, pos.y, minChestSepSq);
+        if (clearance === 2) {
+          if (!tooClose) tier2Strict.push(pos);
+          else tier2Relaxed.push(pos);
+        } else {
+          if (!tooClose) tier1Strict.push(pos);
+          else tier1Relaxed.push(pos);
+        }
+      }
+    }
+
+    const pickedPool =
+      tier2Strict.length > 0
+        ? tier2Strict
+        : tier2Relaxed.length > 0
+          ? tier2Relaxed
+          : bestClearance === 1 && bestFallback
+            ? null
+            : tier1Strict.length > 0
+              ? tier1Strict
+              : tier1Relaxed.length > 0
+                ? tier1Relaxed
+                : null;
+    if (pickedPool && pickedPool.length > 0) {
+      return rng.pick(pickedPool);
     }
   }
 

@@ -2640,6 +2640,8 @@ export class GameRenderer {
     // Enemies & Bosses
     for (let i = 0; i < state.enemies.length; i++) {
       const enemy = state.enemies[i]!;
+      // Keep Lil' Hunter strictly off-screen while awaiting delayed drop-in so he never hovers frozen over roof tiles
+      if (enemy.bossId === 'lil_hunter' && enemy.aiState === 'await_drop') continue;
       const ePos = lerpPosSafe(enemy.prevX, enemy.prevY, enemy.x, enemy.y, alpha, 56);
       const ex = this.snapCoord(ePos.x, worldSnap, activeScale);
       const ey = this.snapCoord(ePos.y, worldSnap, activeScale);
@@ -3309,6 +3311,7 @@ export class GameRenderer {
     for (let i = 0; i < state.enemies.length; i++) {
       const e = state.enemies[i]!;
       if (e.bossId === 'nuclear_throne') continue;
+      if (e.bossId === 'lil_hunter' && e.aiState === 'await_drop') continue;
       const ePos = lerpPosSafe(e.prevX, e.prevY, e.x, e.y, alpha, 56);
       const ex = this.snapCoord(ePos.x, pixelSnap, activeScale);
       const ey = this.snapCoord(ePos.y, pixelSnap, activeScale);
